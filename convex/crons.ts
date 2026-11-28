@@ -11,4 +11,7 @@ crons.interval('check unpaid payment links with Paystack', { minutes: 5 }, inter
 
 crons.daily('daily summary to sellers', { hourUTC: 20, minuteUTC: 0 }, internal.summary.sendDaily, {})
 
+// 07:00 in Accra: the Stallo team's health report on Telegram.
+crons.daily('daily health report to the team', { hourUTC: 7, minuteUTC: 0 }, internal.health.sendDaily, {})
+
 export default crons

@@ -31,6 +31,9 @@ Set these on the Convex deployment (`npx convex env set NAME value`, or in the C
 | `SMS_HOURLY_LIMIT` | Optional | Max codes sent per hour across the whole service (default 300) |
 | `PLATFORM_FEE_PERCENT` | Pricing | Stallo's fee per paid order, e.g. `2.5`. Shown on the website automatically |
 | `PLATFORM_FEE_FLAT_PESEWAS` | Pricing | Optional flat fee per paid order, in pesewas (e.g. `50` = GH₵ 0.50) |
+| `TELEGRAM_BOT_TOKEN` | Team health report (optional) | From @BotFather in Telegram. The report goes out daily at 07:00; test it with `npx convex run --prod health:sendDaily` |
+| `TELEGRAM_CHAT_ID` | Same | The chat the bot posts to (your own chat id, or a group's) |
+| `WHATSAPP_PAIRING_CODE` | Optional | `true` offers "Use phone number" linking. Leave off until Evolution ships a Baileys version that fixes pairing (Baileys #2600) |
 
 ## Scripts
 
