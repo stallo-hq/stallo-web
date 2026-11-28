@@ -52,6 +52,9 @@ describe('daily health report', () => {
       attention: { open: 0, byType: {} },
     }
     expect(formatHealthReport(quiet)).toContain('Nothing needs a look.')
+    const attention = (byType: Record<string, number>) => formatHealthReport({ ...quiet, attention: { open: 1, byType } })
+    expect(attention({ message_failed: 1 })).toContain('- 1 message not sent')
+    expect(attention({ message_failed: 2 })).toContain('- 2 messages not sent')
     expect(formatHealthReport({ ...quiet, sellers: { ...quiet.sellers, linked: 0 } })).toContain('No seller has WhatsApp linked')
   })
 

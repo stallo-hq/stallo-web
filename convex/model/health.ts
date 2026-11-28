@@ -10,15 +10,16 @@ export type HealthStats = {
   attention: { open: number; byType: Record<string, number> }
 }
 
-const LABELS: Record<string, string> = {
-  low_confidence: 'unclear messages',
-  payment_failed: 'failed payments',
-  delivery_failed: 'failed deliveries',
-  stock_problem: 'stock problems',
-  processing_failed: 'messages not processed',
-  refund_failed: 'failed refunds',
-  message_failed: 'messages not sent',
-  whatsapp_disconnected: 'WhatsApp unlinked',
+/** [one, many] */
+const LABELS: Record<string, [string, string]> = {
+  low_confidence: ['unclear message', 'unclear messages'],
+  payment_failed: ['failed payment', 'failed payments'],
+  delivery_failed: ['failed delivery', 'failed deliveries'],
+  stock_problem: ['stock problem', 'stock problems'],
+  processing_failed: ['message not processed', 'messages not processed'],
+  refund_failed: ['failed refund', 'failed refunds'],
+  message_failed: ['message not sent', 'messages not sent'],
+  whatsapp_disconnected: ['WhatsApp unlinked', 'WhatsApp unlinked'],
 }
 
 /** Plain-text report, short enough to read on a phone. Problems first. */
@@ -53,7 +54,8 @@ export function formatHealthReport(s: HealthStats): string {
 
   lines.push('', `Needs attention: ${s.attention.open} open`)
   for (const [type, n] of Object.entries(s.attention.byType).sort((a, b) => b[1] - a[1])) {
-    lines.push(`- ${n} ${LABELS[type] ?? type}`)
+    const label = LABELS[type]
+    lines.push(`- ${n} ${label ? label[n === 1 ? 0 : 1] : type}`)
   }
   return lines.join('\n')
 }
