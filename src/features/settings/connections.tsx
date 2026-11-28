@@ -98,7 +98,8 @@ function LinkWhatsApp({
   start: (args: { phone?: string }) => Promise<null>
   defaultPhone: string
 }) {
-  const [method, setMethod] = useState<LinkMethod>(() => (status.pairingPhone ? 'phone' : preferredMethod()))
+  const [chosen, setMethod] = useState<LinkMethod>(() => (status.pairingPhone ? 'phone' : preferredMethod()))
+  const method: LinkMethod = status.pairingAvailable ? chosen : 'qr'
   const [phone, setPhone] = useState(() => formatGhanaPhone(status.pairingPhone ?? defaultPhone))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -126,18 +127,20 @@ function LinkWhatsApp({
 
   return (
     <>
-      <Segmented
-        label="How to link"
-        options={[
-          { value: 'phone', label: 'Use phone number' },
-          { value: 'qr', label: 'Scan a QR code' },
-        ]}
-        value={method}
-        onChange={(value) => {
-          setMethod(value)
-          setError(null)
-        }}
-      />
+      {status.pairingAvailable && (
+        <Segmented
+          label="How to link"
+          options={[
+            { value: 'phone', label: 'Use phone number' },
+            { value: 'qr', label: 'Scan a QR code' },
+          ]}
+          value={method}
+          onChange={(value) => {
+            setMethod(value)
+            setError(null)
+          }}
+        />
+      )}
       {method === 'phone' ? (
         <>
           <ol className={styles.steps}>

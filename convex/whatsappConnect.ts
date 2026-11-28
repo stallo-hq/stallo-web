@@ -72,6 +72,8 @@ export const status = query({
   args: {},
   returns: v.object({
     available: v.boolean(),
+    /** Whether "Use phone number" is offered (see `pairingEnabled`). */
+    pairingAvailable: v.boolean(),
     state: v.union(v.literal('none'), v.literal('connecting'), v.literal('open'), v.literal('close')),
     qr: v.union(v.string(), v.null()),
     /** Set when linking by phone number: the code to type, and the number it's for. */
@@ -89,6 +91,7 @@ export const status = query({
     const pairing = session?.state === 'connecting' ? session.pairingPhone : undefined
     return {
       available: evolutionConfigured(),
+      pairingAvailable: pairingEnabled(),
       state: seller.whatsappConnectedAt !== undefined ? ('open' as const) : (session?.state ?? ('none' as const)),
       qr: fresh && session.qr ? session.qr : null,
       pairingCode: fresh && session.pairingCode ? session.pairingCode : null,
@@ -174,6 +177,7 @@ export const start = action({
     if (!evolutionConfigured()) throw new ConvexError('WhatsApp linking isn’t set up on Stallo yet. Please try again later.')
     let pairingPhone: string | undefined
     if (args.phone !== undefined) {
+      if (!pairingEnabled()) throw new ConvexError('Linking by phone number isn’t available yet. Scan the QR code from a computer instead.')
       pairingPhone = toE164Ghana(args.phone) ?? undefined
       if (!pairingPhone) throw new ConvexError('Enter your WhatsApp number, for example 024 123 4567.')
     }
@@ -209,6 +213,16 @@ export const start = action({
 })
 
 const EXPIRED = 'The code expired before it was used. Ask for a new one.'
+const REFUSED = 'WhatsApp didn’t accept the link. Get a new code and try again.'
+
+/**
+ * Linking by phone number (pairing code). Off unless WHATSAPP_PAIRING_CODE=true in Convex env:
+ * Evolution 2.3.7's WhatsApp library (Baileys 7.0.0-rc.9) crashes on WhatsApp's pairing reply
+ * ("Invalid buffer", Baileys #2600) and the link is refused. Switch on after upgrading to a fixed version.
+ */
+function pairingEnabled(): boolean {
+  return process.env.WHATSAPP_PAIRING_CODE === 'true'
+}
 
 /** Webhook: a new code for a session that's waiting to be linked. */
 export const onQr = internalMutation({
@@ -309,7 +323,11 @@ export const onConnection = internalMutation({
       state: 'close',
       qr: undefined,
       pairingCode: undefined,
-      ...(state === 'refused' ? { error: EXPIRED } : {}),
+      ...(state === 'refused'
+        ? { error: EXPIRED }
+        : seller.whatsappConnectedAt === undefined && statusReason !== undefined && FINAL_DISCONNECTS.has(statusReason)
+          ? { error: REFUSED }
+          : {}),
     })
     await markUnlinked(ctx, seller)
     return null

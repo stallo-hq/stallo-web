@@ -336,8 +336,30 @@ describe('linking WhatsApp by QR code', () => {
     expect(first).toMatch(/^stallo-/)
   })
 
+  it('keeps linking by phone number off until it is switched on', async () => {
+    const t = setup()
+    const calls = linkFakes()
+    const as = await seller(t, '+233241234567', 'Ama’s Kitchen')
+    expect((await as.query(api.whatsappConnect.status, {})).pairingAvailable).toBe(false)
+    await expect(as.action(api.whatsappConnect.start, { phone: '020 999 8888' })).rejects.toThrow(/isn’t available yet/)
+    expect(created(calls)).toHaveLength(0)
+  })
+
+  it('says so when WhatsApp refuses a link', async () => {
+    const t = setup()
+    const calls = linkFakes()
+    const as = await seller(t, '+233241234567', 'Ama’s Kitchen')
+    await as.action(api.whatsappConnect.start, {})
+    const instance = created(calls)[0].instanceName
+    await webhook(t, { event: 'connection.update', instance, data: { state: 'close', statusReason: 515 } })
+    expect((await as.query(api.whatsappConnect.status, {})).error).toBeNull()
+    await webhook(t, { event: 'connection.update', instance, data: { state: 'close', statusReason: 401 } })
+    expect(await as.query(api.whatsappConnect.status, {})).toMatchObject({ state: 'close', error: expect.stringMatching(/didn’t accept/) })
+  })
+
   it('links by phone number with a code to type instead of scanning', async () => {
     const t = setup()
+    vi.stubEnv('WHATSAPP_PAIRING_CODE', 'true')
     const calls = fakes({
       [`${EVOLUTION}/instance/create`]: () => ({ qrcode: { base64: 'data:image/png;base64,QR1', pairingCode: 'ABCD1234' } }),
     })
