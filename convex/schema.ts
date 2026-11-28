@@ -98,6 +98,9 @@ export default defineSchema({
     state: v.union(v.literal('connecting'), v.literal('open'), v.literal('close')),
     qr: v.optional(v.string()),
     qrUpdatedAt: v.optional(v.number()),
+    // Linking by phone number instead of scanning: the number, and the code to type into WhatsApp.
+    pairingPhone: v.optional(v.string()),
+    pairingCode: v.optional(v.string()),
     startedAt: v.number(),
     error: v.optional(v.string()),
   })

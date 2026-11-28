@@ -68,6 +68,34 @@
   font-size: 14px;
 }
 
+.pairing {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.pairingCode {
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  font-family: var(--font-display);
+  font-size: 34px;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  user-select: all;
+}
+
+.pairingHint {
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.pairingWaiting {
+  font-size: 14px;
+  color: var(--text-2);
+}
+
 .formActions {
   display: flex;
   flex-wrap: wrap;

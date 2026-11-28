@@ -58,10 +58,22 @@ export function WhatsAppPage() {
       ) : !status.available ? (
         <p>WhatsApp linking isn’t switched on for Stallo yet. Check back soon.</p>
       ) : (
-        <QrLink status={status} start={start} />
+        <LinkWhatsApp status={status} start={start} defaultPhone={seller.phone} />
       )}
     </ConnectionPage>
   )
+}
+
+type LinkMethod = 'qr' | 'phone'
+
+/** On a phone the code would be on the very screen that has to scan it, so offer the number first. */
+function preferredMethod(): LinkMethod {
+  return typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches ? 'phone' : 'qr'
+}
+
+/** "ABCD1234" → "ABCD-1234", the way WhatsApp shows it. */
+function formatPairingCode(code: string) {
+  return `${code.slice(0, 4)}-${code.slice(4)}`
 }
 
 type LinkStatus = NonNullable<ReturnType<typeof useWhatsAppConnection>['status']>
@@ -77,17 +89,32 @@ function useSecondsUntil(until: number) {
   return Math.max(0, Math.ceil((until - now) / 1000))
 }
 
-function QrLink({ status, start }: { status: LinkStatus; start: () => Promise<null> }) {
+function LinkWhatsApp({
+  status,
+  start,
+  defaultPhone,
+}: {
+  status: LinkStatus
+  start: (args: { phone?: string }) => Promise<null>
+  defaultPhone: string
+}) {
+  const [method, setMethod] = useState<LinkMethod>(() => (status.pairingPhone ? 'phone' : preferredMethod()))
+  const [phone, setPhone] = useState(() => formatGhanaPhone(status.pairingPhone ?? defaultPhone))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const wait = useSecondsUntil(status.canStartAt)
-  const waiting = status.state === 'connecting'
+  // Only show what was asked for: a QR session's code on the QR tab, a phone session's on the phone tab.
+  const sessionMethod: LinkMethod = status.pairingPhone ? 'phone' : 'qr'
+  const waiting = status.state === 'connecting' && sessionMethod === method
+  const qr = method === 'qr' && waiting ? status.qr : null
+  const pairingCode = method === 'phone' && waiting ? status.pairingCode : null
 
-  async function showCode() {
+  async function getCode(event?: FormEvent) {
+    event?.preventDefault()
     setError(null)
     setBusy(true)
     try {
-      await start()
+      await start(method === 'phone' ? { phone } : {})
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -95,22 +122,74 @@ function QrLink({ status, start }: { status: LinkStatus; start: () => Promise<nu
     }
   }
 
+  const label = wait > 0 ? `New code in ${wait}s` : waiting ? 'Get a new code' : method === 'phone' ? 'Get my code' : 'Show QR code'
+
   return (
     <>
-      <ol className={styles.steps}>
-        <li>On your phone, open WhatsApp and go to Settings, then Linked devices.</li>
-        <li>Tap Link a device and point your phone at the code below.</li>
-        <li>Keep your phone on and connected. You can still use WhatsApp on it as normal.</li>
-      </ol>
-      {status.qr ? (
-        <img className={styles.qr} src={status.qr} alt="QR code to link your WhatsApp to Stallo" width={240} height={240} />
-      ) : waiting ? (
-        <p className={styles.qrWaiting}>Getting your code…</p>
-      ) : null}
-      <Button variant={status.qr ? 'secondary' : 'primary'} size="lg" loading={busy} disabled={wait > 0} onClick={() => void showCode()}>
-        {wait > 0 ? `New code in ${wait}s` : status.qr || waiting ? 'Show a new code' : 'Show QR code'}
-      </Button>
+      <Segmented
+        label="How to link"
+        options={[
+          { value: 'phone', label: 'Use phone number' },
+          { value: 'qr', label: 'Scan a QR code' },
+        ]}
+        value={method}
+        onChange={(value) => {
+          setMethod(value)
+          setError(null)
+        }}
+      />
+      {method === 'phone' ? (
+        <>
+          <ol className={styles.steps}>
+            <li>Enter the WhatsApp number you sell on and tap Get my code.</li>
+            <li>In WhatsApp, go to Settings, then Linked devices, then Link a device.</li>
+            <li>Tap Link with phone number instead, and type the code shown here.</li>
+          </ol>
+          <form className={styles.form} onSubmit={(e) => void getCode(e)}>
+            <Field
+              label="WhatsApp number"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+            />
+            {pairingCode ? (
+              <div className={styles.pairing}>
+                <span className={`${styles.pairingCode} num`} aria-label={`Your code is ${pairingCode.split('').join(' ')}`}>
+                  {formatPairingCode(pairingCode)}
+                </span>
+                <span className={styles.pairingHint}>The code changes every minute or so. Type the one you see now.</span>
+              </div>
+            ) : waiting ? (
+              <p className={styles.pairingWaiting}>Getting your code…</p>
+            ) : null}
+            <div className={styles.formActions}>
+              <Button type="submit" variant={pairingCode ? 'secondary' : 'primary'} size="lg" loading={busy} disabled={wait > 0}>
+                {label}
+              </Button>
+            </div>
+          </form>
+        </>
+      ) : (
+        <>
+          <ol className={styles.steps}>
+            <li>Open Stallo on a computer or tablet, so your phone can scan the screen.</li>
+            <li>On your phone, open WhatsApp and go to Settings, then Linked devices, then Link a device.</li>
+            <li>Point your phone at the code below.</li>
+          </ol>
+          {qr ? (
+            <img className={styles.qr} src={qr} alt="QR code to link your WhatsApp to Stallo" width={240} height={240} />
+          ) : waiting ? (
+            <p className={styles.qrWaiting}>Getting your code…</p>
+          ) : null}
+          <Button variant={qr ? 'secondary' : 'primary'} size="lg" loading={busy} disabled={wait > 0} onClick={() => void getCode()}>
+            {label}
+          </Button>
+        </>
+      )}
       {(error ?? status.error) && <p className={styles.error}>{error ?? status.error}</p>}
+      <p className={styles.choiceHint}>Keep your phone on and connected. You can still use WhatsApp on it as normal.</p>
       <p className={styles.choiceHint}>
         Stallo only replies to people who message you first, and never sends promotions from your number. When you reply to a customer yourself,
         Stallo stays quiet in that chat for 3 hours.
