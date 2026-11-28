@@ -85,26 +85,27 @@ function webhookConfig(webhookUrl: string) {
 
 type QrResult = { base64?: string | null; code?: string | null; pairingCode?: string | null }
 
-/** Creates the session and returns the first QR code (a PNG data URL), if Evolution sent one. */
-export async function createInstance(instance: string, webhookUrl: string): Promise<string | null> {
+export type LinkCode = { qr: string | null; pairingCode: string | null }
+
+/**
+ * Creates the session and returns its first code, if Evolution sent one: a QR code (PNG data URL),
+ * and with `number` (digits, e.g. "233241234567") also a pairing code the seller types into
+ * WhatsApp > Linked devices > Link with phone number instead.
+ */
+export async function createInstance(instance: string, webhookUrl: string, number?: string): Promise<LinkCode> {
   const result = await call<{ qrcode?: QrResult }>('POST', '/instance/create', {
     instanceName: instance,
     integration: 'WHATSAPP-BAILEYS',
     qrcode: true,
+    ...(number ? { number } : {}),
     webhook: webhookConfig(webhookUrl),
   })
-  return result.qrcode?.base64 || null
+  return { qr: result.qrcode?.base64 || null, pairingCode: result.qrcode?.pairingCode || null }
 }
 
 /** Points the session's webhook at Stallo (again), e.g. after the secret changes. */
 export async function setWebhook(instance: string, webhookUrl: string): Promise<void> {
   await call('POST', `/webhook/set/${enc(instance)}`, { webhook: webhookConfig(webhookUrl) })
-}
-
-/** Asks for a fresh QR code for an existing session. */
-export async function connectInstance(instance: string): Promise<string | null> {
-  const result = await call<QrResult>('GET', `/instance/connect/${enc(instance)}`)
-  return result.base64 || null
 }
 
 export type SessionState = 'open' | 'connecting' | 'close'
@@ -231,8 +232,8 @@ export type InboundWhatsAppMessage = {
 
 export type WebhookEvent =
   | { kind: 'message'; instance: string; fromMe: boolean; profileName?: string; message: InboundWhatsAppMessage }
-  | { kind: 'connection'; instance: string; state: SessionState | 'refused'; phone?: string }
-  | { kind: 'qr'; instance: string; qr: string | null }
+  | { kind: 'connection'; instance: string; state: SessionState | 'refused'; phone?: string; statusReason?: number }
+  | { kind: 'qr'; instance: string; qr: string | null; pairingCode: string | null }
   | { kind: 'ignore' }
 
 /** Message kinds that aren't something a person said (edits, deletes, reactions, key exchanges). */
@@ -302,11 +303,14 @@ export function parseWebhook(payload: unknown): WebhookEvent {
     const state = data.state
     if (state !== 'open' && state !== 'connecting' && state !== 'close' && state !== 'refused') return { kind: 'ignore' }
     const phone = phoneFromJid(typeof data.wuid === 'string' ? data.wuid : undefined)
-    return { kind: 'connection', instance, state, ...(phone ? { phone } : {}) }
+    const statusReason = typeof data.statusReason === 'number' ? data.statusReason : undefined
+    return { kind: 'connection', instance, state, ...(phone ? { phone } : {}), ...(statusReason !== undefined ? { statusReason } : {}) }
   }
   if (event === 'qrcode.updated') {
-    const qr = (data.qrcode as { base64?: unknown } | undefined)?.base64
-    return { kind: 'qr', instance, qr: typeof qr === 'string' && qr.startsWith('data:image/') ? qr : null }
+    const code = data.qrcode as { base64?: unknown; pairingCode?: unknown } | undefined
+    const qr = code?.base64
+    const pairingCode = typeof code?.pairingCode === 'string' && /^[A-Z0-9]{8}$/i.test(code.pairingCode) ? code.pairingCode.toUpperCase() : null
+    return { kind: 'qr', instance, qr: typeof qr === 'string' && qr.startsWith('data:image/') ? qr : null, pairingCode }
   }
   return { kind: 'ignore' }
 }

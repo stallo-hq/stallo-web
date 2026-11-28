@@ -4,14 +4,13 @@ import type { Doc } from './_generated/dataModel'
 import { action, internalAction, internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from './_generated/server'
 import {
   EvolutionError,
-  connectInstance,
   connectionState,
   createInstance,
   evolutionConfigured,
   removeInstance,
   setWebhook,
 } from './integrations/evolution'
-import { toE164 } from './lib/phone'
+import { toE164, toE164Ghana } from './lib/phone'
 import { textSeller } from './model/alerts'
 import { raiseAttention } from './model/attention'
 import { requireSeller } from './model/auth'
@@ -75,6 +74,9 @@ export const status = query({
     available: v.boolean(),
     state: v.union(v.literal('none'), v.literal('connecting'), v.literal('open'), v.literal('close')),
     qr: v.union(v.string(), v.null()),
+    /** Set when linking by phone number: the code to type, and the number it's for. */
+    pairingCode: v.union(v.string(), v.null()),
+    pairingPhone: v.union(v.string(), v.null()),
     phone: v.union(v.string(), v.null()),
     error: v.union(v.string(), v.null()),
     canStartAt: v.number(),
@@ -83,11 +85,14 @@ export const status = query({
     const seller = await requireSeller(ctx)
     const session = await sessionFor(ctx, seller)
     const now = Date.now()
-    const qrFresh = session?.qr && session.qrUpdatedAt !== undefined && now - session.qrUpdatedAt < QR_FRESH_MS * 2
+    const fresh = session?.state === 'connecting' && session.qrUpdatedAt !== undefined && now - session.qrUpdatedAt < QR_FRESH_MS * 2
+    const pairing = session?.state === 'connecting' ? session.pairingPhone : undefined
     return {
       available: evolutionConfigured(),
       state: seller.whatsappConnectedAt !== undefined ? ('open' as const) : (session?.state ?? ('none' as const)),
-      qr: session?.state === 'connecting' && qrFresh ? session.qr! : null,
+      qr: fresh && session.qr ? session.qr : null,
+      pairingCode: fresh && session.pairingCode ? session.pairingCode : null,
+      pairingPhone: pairing ?? null,
       phone: seller.whatsappDisplayPhone ?? null,
       error: session?.error ?? null,
       canStartAt: session?.state === 'connecting' ? session.startedAt + START_COOLDOWN_MS : 0,
@@ -95,25 +100,53 @@ export const status = query({
   },
 })
 
-/** Claims a (re)start for the caller's session. Atomic, so two clicks can't start twice. */
+/**
+ * Claims a (re)start for the caller's session. Atomic, so two clicks can't start twice.
+ * Returns the seller's current server session, if any; it stays theirs until `switchInstance`.
+ */
 export const beginStart = internalMutation({
-  args: { instance: v.string() },
-  returns: v.object({ instance: v.string(), isNew: v.boolean() }),
-  handler: async (ctx, { instance: proposed }) => {
+  args: { instance: v.string(), pairingPhone: v.optional(v.string()) },
+  returns: v.object({ previous: v.union(v.string(), v.null()) }),
+  handler: async (ctx, { instance, pairingPhone }) => {
     const seller = await requireSeller(ctx)
     if (seller.whatsappConnectedAt !== undefined) throw new ConvexError('WhatsApp is already linked.')
     const session = await sessionFor(ctx, seller)
     const now = Date.now()
     if (session?.state === 'connecting' && now - session.startedAt < START_COOLDOWN_MS) {
-      throw new ConvexError('A code is already on its way. Scan it, or wait a minute before asking for a new one.')
+      throw new ConvexError('A code is already on its way. Use it, or wait a minute before asking for a new one.')
     }
-    const instance = seller.whatsappInstance ?? proposed
-    const isNew = seller.whatsappInstance === undefined
-    if (isNew) await ctx.db.patch(seller._id, { whatsappInstance: instance })
-    const fields = { state: 'connecting' as const, startedAt: now, qr: undefined, qrUpdatedAt: undefined, error: undefined }
-    if (session) await ctx.db.patch(session._id, { instance, ...fields })
-    else await ctx.db.insert('whatsappSessions', { sellerId: seller._id, instance, ...fields })
-    return { instance, isNew }
+    const previous = seller.whatsappInstance ?? null
+    const fields = {
+      state: 'connecting' as const,
+      startedAt: now,
+      qr: undefined,
+      qrUpdatedAt: undefined,
+      pairingPhone,
+      pairingCode: undefined,
+      error: undefined,
+    }
+    // A first link goes straight onto the new session; a relink keeps the old one until `switchInstance`.
+    if (previous === null) await ctx.db.patch(seller._id, { whatsappInstance: instance })
+    const current = previous ?? instance
+    if (session) await ctx.db.patch(session._id, { instance: current, ...fields })
+    else await ctx.db.insert('whatsappSessions', { sellerId: seller._id, instance: current, ...fields })
+    return { previous }
+  },
+})
+
+/**
+ * Moves the caller to a brand-new server session. Each new code gets a fresh session: asking an
+ * old one that is stuck mid-link for a code can hand back one that has already expired.
+ */
+export const switchInstance = internalMutation({
+  args: { instance: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { instance }) => {
+    const seller = await requireSeller(ctx)
+    const session = await sessionFor(ctx, seller)
+    await ctx.db.patch(seller._id, { whatsappInstance: instance })
+    if (session) await ctx.db.patch(session._id, { instance })
+    return null
   },
 })
 
@@ -129,68 +162,95 @@ export const failStart = internalMutation({
   },
 })
 
-/** Seller: show a QR code to link WhatsApp. New codes then arrive through the webhook. */
+/**
+ * Seller: show a code to link WhatsApp. Without `phone`, a QR code to scan. With `phone`
+ * (the WhatsApp number, for sellers who only have that one phone and can't scan their own
+ * screen), an 8-character code to type in WhatsApp instead. New codes arrive through the webhook.
+ */
 export const start = action({
-  args: {},
+  args: { phone: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx): Promise<null> => {
+  handler: async (ctx, args): Promise<null> => {
     if (!evolutionConfigured()) throw new ConvexError('WhatsApp linking isn’t set up on Stallo yet. Please try again later.')
-    const { instance, isNew } = await ctx.runMutation(internal.whatsappConnect.beginStart, { instance: newInstanceName() })
+    let pairingPhone: string | undefined
+    if (args.phone !== undefined) {
+      pairingPhone = toE164Ghana(args.phone) ?? undefined
+      if (!pairingPhone) throw new ConvexError('Enter your WhatsApp number, for example 024 123 4567.')
+    }
+    const instance = newInstanceName()
+    const { previous } = await ctx.runMutation(internal.whatsappConnect.beginStart, { instance, pairingPhone })
+    let current = previous ?? instance
     try {
       const url = webhookUrl()
-      let qr: string | null = null
-      let created = false
-      if (isNew) {
-        try {
-          qr = await createInstance(instance, url)
-          created = true
-        } catch (error) {
-          // Already exists on the server (e.g. a retry after a timeout): connect to it instead.
-          if (!(error instanceof EvolutionError && error.kind === 'rejected')) throw error
-        }
-      }
-      if (!created) {
-        try {
-          await setWebhook(instance, url)
-        } catch (error) {
-          // Gone from the server (e.g. its database was reset): make it again.
-          if (!(error instanceof EvolutionError && error.kind === 'not_found')) throw error
-          qr = await createInstance(instance, url)
-          created = true
-        }
-      }
-      if (!created) {
-        if ((await connectionState(instance)) === 'open') {
-          await ctx.runMutation(internal.whatsappConnect.onConnection, { instance, state: 'open' })
+      if (previous) {
+        // Still linked on the server (Stallo missed the news): nothing to scan.
+        const state = await connectionState(previous).catch((error: unknown) => {
+          if (error instanceof EvolutionError && error.kind === 'not_found') return 'close' as const
+          throw error
+        })
+        if (state === 'open') {
+          await setWebhook(previous, url)
+          await ctx.runMutation(internal.whatsappConnect.onConnection, { instance: previous, state: 'open' })
           return null
         }
-        qr = await connectInstance(instance)
+        await ctx.runMutation(internal.whatsappConnect.switchInstance, { instance })
+        current = instance
+        await ctx.scheduler.runAfter(0, internal.whatsappConnect.unlink, { instance: previous })
       }
-      if (qr) await ctx.runMutation(internal.whatsappConnect.onQr, { instance, qr })
+      const code = await createInstance(instance, url, pairingPhone?.replace(/^\+/, ''))
+      if (code.qr || code.pairingCode) await ctx.runMutation(internal.whatsappConnect.onQr, { instance, ...code })
       return null
     } catch (error) {
       const message = friendly(error)
-      await ctx.runMutation(internal.whatsappConnect.failStart, { instance, error: String(message.data) })
+      await ctx.runMutation(internal.whatsappConnect.failStart, { instance: current, error: String(message.data) })
       throw message
     }
   },
 })
 
-/** Webhook: a new QR code for a session that's waiting to be scanned. */
+const EXPIRED = 'The code expired before it was used. Ask for a new one.'
+
+/** Webhook: a new code for a session that's waiting to be linked. */
 export const onQr = internalMutation({
-  args: { instance: v.string(), qr: v.union(v.string(), v.null()) },
+  args: { instance: v.string(), qr: v.union(v.string(), v.null()), pairingCode: v.optional(v.union(v.string(), v.null())) },
   returns: v.null(),
-  handler: async (ctx, { instance, qr }) => {
+  handler: async (ctx, { instance, qr, pairingCode }) => {
     const found = await sessionByInstance(ctx, instance)
     if (!found || found.seller.whatsappConnectedAt !== undefined) return null
-    if (qr === null) {
-      await ctx.db.patch(found.session._id, { state: 'close', qr: undefined, error: 'The code expired before it was scanned. Ask for a new one.' })
+    const { session } = found
+    if (qr === null && !pairingCode) {
+      await ctx.db.patch(session._id, { state: 'close', qr: undefined, pairingCode: undefined, error: EXPIRED })
       return null
     }
-    await ctx.db.patch(found.session._id, { state: 'connecting', qr, qrUpdatedAt: Date.now(), error: undefined })
+    await ctx.db.patch(session._id, {
+      state: 'connecting',
+      qr: qr ?? undefined,
+      // Each fresh code replaces the last; keep the old one only if this update didn't carry one.
+      pairingCode: session.pairingPhone ? (pairingCode ?? session.pairingCode) : undefined,
+      qrUpdatedAt: Date.now(),
+      error: undefined,
+    })
     return null
   },
 })
+
+/** Disconnect reasons after which WhatsApp won't reconnect by itself (logged out, banned…). */
+const FINAL_DISCONNECTS = new Set([401, 402, 403, 406])
+/** How long a dropped link gets to come back by itself before the seller is told. */
+export const DROP_GRACE_MS = 3 * 60 * 1000
+const DROP_CHECKS = 3
+
+/** The link is really gone: say so in the dashboard and by SMS. */
+async function markUnlinked(ctx: MutationCtx, seller: Doc<'sellers'>) {
+  if (seller.whatsappConnectedAt === undefined) return
+  await ctx.db.patch(seller._id, { whatsappConnectedAt: undefined })
+  await raiseAttention(ctx, {
+    sellerId: seller._id,
+    type: 'whatsapp_disconnected',
+    summary: 'WhatsApp was unlinked, so Stallo can’t read or reply to messages. Link it again under Settings > WhatsApp.',
+  })
+  await textSeller(ctx, seller, copy.sellerWhatsAppDisconnected(seller.businessName))
+}
 
 /** Webhook (and `start`): the session's state changed. */
 export const onConnection = internalMutation({
@@ -198,9 +258,10 @@ export const onConnection = internalMutation({
     instance: v.string(),
     state: v.union(v.literal('open'), v.literal('connecting'), v.literal('close'), v.literal('refused')),
     phone: v.optional(v.string()),
+    statusReason: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, { instance, state, phone }) => {
+  handler: async (ctx, { instance, state, phone, statusReason }) => {
     const found = await sessionByInstance(ctx, instance)
     if (!found) return null
     const { session, seller } = found
@@ -218,7 +279,7 @@ export const onConnection = internalMutation({
           return null
         }
       }
-      await ctx.db.patch(session._id, { state: 'open', qr: undefined, error: undefined })
+      await ctx.db.patch(session._id, { state: 'open', qr: undefined, pairingCode: undefined, error: undefined })
       if (seller.whatsappConnectedAt === undefined) {
         await ctx.db.patch(seller._id, {
           whatsappDisplayPhone: e164,
@@ -236,21 +297,55 @@ export const onConnection = internalMutation({
       return null
     }
 
-    // close or refused (too many unscanned codes)
+    // A linked phone dropped for a moment (network, server restart): WhatsApp reconnects by
+    // itself, so check back before raising the alarm.
+    if (state === 'close' && seller.whatsappConnectedAt !== undefined && !(statusReason !== undefined && FINAL_DISCONNECTS.has(statusReason))) {
+      await ctx.scheduler.runAfter(DROP_GRACE_MS, internal.whatsappConnect.confirmDrop, { instance, check: 1 })
+      return null
+    }
+
+    // Logged out, or refused (too many unused codes)
     await ctx.db.patch(session._id, {
       state: 'close',
       qr: undefined,
-      ...(state === 'refused' ? { error: 'The code expired before it was scanned. Ask for a new one.' } : {}),
+      pairingCode: undefined,
+      ...(state === 'refused' ? { error: EXPIRED } : {}),
     })
-    if (seller.whatsappConnectedAt !== undefined) {
-      await ctx.db.patch(seller._id, { whatsappConnectedAt: undefined })
-      await raiseAttention(ctx, {
-        sellerId: seller._id,
-        type: 'whatsapp_disconnected',
-        summary: 'WhatsApp was unlinked, so Stallo can’t read or reply to messages. Link it again under Settings > WhatsApp.',
-      })
-      await textSeller(ctx, seller, copy.sellerWhatsAppDisconnected(seller.businessName))
+    await markUnlinked(ctx, seller)
+    return null
+  },
+})
+
+/** A few minutes after a linked phone dropped: is it back? If not, tell the seller. */
+export const confirmDrop = internalAction({
+  args: { instance: v.string(), check: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { instance, check }): Promise<null> => {
+    let state: 'open' | 'connecting' | 'close'
+    try {
+      state = await connectionState(instance)
+    } catch (error) {
+      const unreachable = error instanceof EvolutionError && error.kind === 'temporary'
+      if (unreachable && check < DROP_CHECKS) {
+        // Our WhatsApp server may be restarting; give it a little longer.
+        await ctx.scheduler.runAfter(DROP_GRACE_MS, internal.whatsappConnect.confirmDrop, { instance, check: check + 1 })
+        return null
+      }
+      state = 'close'
     }
+    if (state !== 'open') await ctx.runMutation(internal.whatsappConnect.dropped, { instance })
+    return null
+  },
+})
+
+export const dropped = internalMutation({
+  args: { instance: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { instance }) => {
+    const found = await sessionByInstance(ctx, instance)
+    if (!found) return null
+    await ctx.db.patch(found.session._id, { state: 'close', qr: undefined, pairingCode: undefined })
+    await markUnlinked(ctx, found.seller)
     return null
   },
 })

@@ -294,27 +294,104 @@ describe('linking WhatsApp by QR code', () => {
     expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(true)
   })
 
-  it('reuses the session after the cooldown, and tells the seller when the phone unlinks', async () => {
+  const created = (calls: { url: string; body: unknown }[]) =>
+    calls.filter((c) => c.url.includes('/instance/create')).map((c) => c.body as { instanceName: string; number?: string })
+
+  it('starts a fresh session for each new code, and removes the old one', async () => {
     const t = setup()
-    vi.stubEnv('SMS_TEST_MODE', 'true')
     const calls = linkFakes()
     const as = await seller(t, '+233241234567', 'Ama’s Kitchen')
     await as.action(api.whatsappConnect.start, {})
-    const instance = (calls.find((c) => c.url.includes('/instance/create'))!.body as { instanceName: string }).instanceName
+    const first = created(calls)[0].instanceName
 
     vi.advanceTimersByTime(61 * 1000)
     await as.action(api.whatsappConnect.start, {})
-    expect(calls.filter((c) => c.url.includes('/instance/create'))).toHaveLength(1)
-    expect(calls.some((c) => c.url.includes(`/instance/connect/${instance}`))).toBe(true)
-
-    await webhook(t, { event: 'connection.update', instance, data: { state: 'open', wuid: '233241234567@s.whatsapp.net' } })
-    await webhook(t, { event: 'connection.update', instance, data: { state: 'close', statusReason: 401 } })
     await settle(t)
+    const second = created(calls)[1].instanceName
+    expect(second).not.toBe(first)
+    expect(calls.some((c) => c.url.includes(`/instance/delete/${first}`))).toBe(true)
+
+    // Late news from the old session is ignored; the new one links.
+    await webhook(t, { event: 'connection.update', instance: first, data: { state: 'open', wuid: '233241234567@s.whatsapp.net' } })
     expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(false)
+    await webhook(t, { event: 'connection.update', instance: second, data: { state: 'open', wuid: '233241234567@s.whatsapp.net' } })
+    expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(true)
+  })
+
+  it('relinks without a code when the old session is still linked on the server', async () => {
+    const t = setup()
+    const calls = linkFakes()
+    const as = await seller(t, '+233241234567', 'Ama’s Kitchen')
+    await as.action(api.whatsappConnect.start, {})
+    const first = created(calls)[0].instanceName
+    vi.advanceTimersByTime(61 * 1000)
+    mockFetch({
+      [`${EVOLUTION}/instance/connectionState/`]: () => ({ instance: { state: 'open' } }),
+      [`${EVOLUTION}/webhook/set/`]: () => ({}),
+    })
+    await as.action(api.whatsappConnect.start, {})
+    expect(await as.query(api.whatsappConnect.status, {})).toMatchObject({ state: 'open' })
+    expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(true)
+    expect(created(calls)).toHaveLength(1)
+    expect(first).toMatch(/^stallo-/)
+  })
+
+  it('links by phone number with a code to type instead of scanning', async () => {
+    const t = setup()
+    const calls = fakes({
+      [`${EVOLUTION}/instance/create`]: () => ({ qrcode: { base64: 'data:image/png;base64,QR1', pairingCode: 'ABCD1234' } }),
+    })
+    const as = await seller(t, '+233241234567', 'Ama’s Kitchen')
+    await expect(as.action(api.whatsappConnect.start, { phone: '12345' })).rejects.toThrow(/WhatsApp number/)
+    await as.action(api.whatsappConnect.start, { phone: '020 999 8888' })
+    expect(created(calls)[0].number).toBe('233209998888')
+    expect(await as.query(api.whatsappConnect.status, {})).toMatchObject({ state: 'connecting', pairingCode: 'ABCD1234', pairingPhone: '+233209998888' })
+
+    // Each refresh brings a new code to type.
+    const instance = created(calls)[0].instanceName
+    await webhook(t, { event: 'qrcode.updated', instance, data: { qrcode: { base64: 'data:image/png;base64,QR2', pairingCode: 'wxyz5678' } } })
+    expect((await as.query(api.whatsappConnect.status, {})).pairingCode).toBe('WXYZ5678')
+    await webhook(t, { event: 'connection.update', instance, data: { state: 'open', wuid: '233209998888@s.whatsapp.net' } })
+    expect(await as.query(api.whatsappConnect.status, {})).toMatchObject({ state: 'open', pairingCode: null, phone: '+233209998888' })
+  })
+
+  it('tells the seller when the phone logs out', async () => {
+    const t = setup()
+    vi.stubEnv('SMS_TEST_MODE', 'true')
+    linkFakes()
+    const { as } = await linkedSeller(t)
+    await webhook(t, { event: 'connection.update', instance: INSTANCE, data: { state: 'close', statusReason: 401 } })
+    expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(false)
+    await settle(t)
     const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
     expect(items.map((i) => i.type)).toContain('whatsapp_disconnected')
     const alerts = await t.run((ctx) => ctx.db.query('outboundMessages').collect())
     expect(alerts).toEqual([expect.objectContaining({ recipient: '+233241234567', via: 'sms', status: 'done' })])
+  })
+
+  it('stays quiet when a dropped link comes back by itself', async () => {
+    const t = setup()
+    vi.stubEnv('SMS_TEST_MODE', 'true')
+    fakes({ [`${EVOLUTION}/instance/connectionState/`]: () => ({ instance: { state: 'open' } }) })
+    const { as } = await linkedSeller(t)
+    await webhook(t, { event: 'connection.update', instance: INSTANCE, data: { state: 'close', statusReason: 428 } })
+    expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(true)
+    await settle(t)
+    expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(true)
+    expect(await t.run((ctx) => ctx.db.query('attentionItems').collect())).toEqual([])
+    expect(await t.run((ctx) => ctx.db.query('outboundMessages').collect())).toEqual([])
+  })
+
+  it('tells the seller if a dropped link hasn’t come back after a few minutes', async () => {
+    const t = setup()
+    vi.stubEnv('SMS_TEST_MODE', 'true')
+    fakes({ [`${EVOLUTION}/instance/connectionState/`]: () => ({ instance: { state: 'connecting' } }) })
+    const { as } = await linkedSeller(t)
+    await webhook(t, { event: 'connection.update', instance: INSTANCE, data: { state: 'close', statusReason: 408 } })
+    await settle(t)
+    expect((await as.query(api.sellers.mine, {}))!.whatsappConnected).toBe(false)
+    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(items.map((i) => i.type)).toEqual(['whatsapp_disconnected'])
   })
 
   it('won’t link a number that another business already uses', async () => {

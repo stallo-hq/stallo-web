@@ -113,16 +113,23 @@ describe('Evolution webhook payload', () => {
       kind: 'connection',
       instance: 'stallo-abc',
       state: 'close',
+      statusReason: 401,
     })
     expect(parseWebhook({ event: 'qrcode.updated', instance: 'stallo-abc', data: { qrcode: { base64: 'data:image/png;base64,AAA' } } })).toEqual({
       kind: 'qr',
       instance: 'stallo-abc',
       qr: 'data:image/png;base64,AAA',
+      pairingCode: null,
     })
+    expect(
+      parseWebhook({ event: 'qrcode.updated', instance: 'stallo-abc', data: { qrcode: { base64: 'data:image/png;base64,AAA', pairingCode: 'abcd1234' } } }),
+    ).toMatchObject({ kind: 'qr', pairingCode: 'ABCD1234' })
+    expect(parseWebhook({ event: 'qrcode.updated', instance: 'stallo-abc', data: { qrcode: { pairingCode: '<b>bad</b>' } } })).toMatchObject({ pairingCode: null })
     expect(parseWebhook({ event: 'qrcode.updated', instance: 'stallo-abc', data: { message: 'QR code limit reached' } })).toEqual({
       kind: 'qr',
       instance: 'stallo-abc',
       qr: null,
+      pairingCode: null,
     })
   })
 })

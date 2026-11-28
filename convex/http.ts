@@ -47,10 +47,11 @@ http.route({
           instance: event.instance,
           state: event.state,
           ...(event.phone ? { phone: event.phone } : {}),
+          ...(event.statusReason !== undefined ? { statusReason: event.statusReason } : {}),
         })
         break
       case 'qr':
-        await ctx.runMutation(internal.whatsappConnect.onQr, { instance: event.instance, qr: event.qr })
+        await ctx.runMutation(internal.whatsappConnect.onQr, { instance: event.instance, qr: event.qr, pairingCode: event.pairingCode })
         break
       case 'ignore':
         break
