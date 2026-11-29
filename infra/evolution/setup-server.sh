@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # One-time setup of Stallo's WhatsApp gateway on a fresh Ubuntu cloud server
-# (Oracle Always Free E2.1.Micro or similar), with the database on Neon. See ORACLE.md.
+# (AWS EC2, Oracle Always Free or similar), with the database on Neon. See AWS.md or ORACLE.md.
 #
-#   bash setup-server.sh
+#   bash setup-server.sh                                 # address <ip>.sslip.io
+#   EVOLUTION_DOMAIN=wa.example.com bash setup-server.sh # your own subdomain (point it at this server first)
 #
 # Safe to run again: it skips what is already done and never overwrites an existing .env.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "1/5 Swap (the free server has 1 GB of memory)"
+echo "1/5 Swap (extra room for the moment a phone is linked)"
 if ! sudo swapon --show | grep -q /swapfile; then
   sudo fallocate -l 2G /swapfile
   sudo chmod 600 /swapfile
@@ -22,10 +23,10 @@ if ! command -v docker >/dev/null; then
   curl -fsSL https://get.docker.com | sudo sh
 fi
 
-echo "3/5 Firewall: open ports 80 and 443 (Oracle's Ubuntu images block them)"
+echo "3/5 Firewall: open ports 80 and 443 (Oracle's Ubuntu images block them; harmless elsewhere)"
 for port in 80 443; do
   sudo iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null \
-    || sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport "$port" -j ACCEPT
+    || sudo iptables -I INPUT 1 -m state --state NEW -p tcp --dport "$port" -j ACCEPT
 done
 if ! command -v netfilter-persistent >/dev/null; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iptables-persistent >/dev/null
@@ -37,7 +38,7 @@ if [ -f .env ]; then
   echo "    .env already exists, keeping it."
 else
   ip="$(curl -fsS https://api.ipify.org)"
-  domain="${ip//./-}.sslip.io"
+  domain="${EVOLUTION_DOMAIN:-${ip//./-}.sslip.io}"
   echo "    Paste Neon's DIRECT connection string (Neon > Connect > turn off 'Connection pooling'),"
   read -rsp "    then press Enter. It won't be shown: " db_url
   echo
