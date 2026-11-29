@@ -279,6 +279,7 @@ const extraction = v.object({
   pay_with: v.union(v.null(), v.literal('online'), v.literal('cash')),
   unmatched: v.array(v.string()),
   reply: v.union(v.null(), v.string()),
+  needs_business: v.union(v.null(), v.boolean()),
   confidence: v.number(),
 })
 

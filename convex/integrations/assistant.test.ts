@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { claudeAnswer, mockFetch } from '../../test/convexTest'
-import { buildUserMessage, extract, sanitize, type AssistantInput, type Extraction } from './assistant'
+import { buildUserMessage, extract, sanitize, SYSTEM_PROMPT, type AssistantInput, type Extraction } from './assistant'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -20,6 +20,7 @@ function answer(partial: Partial<Extraction>): Extraction {
     outside_delivery_area: null,
     pay_with: null,
     unmatched: [],
+    needs_business: null,
     reply: null,
     confidence: 0.95,
     ...partial,
@@ -66,6 +67,12 @@ describe('sanitize (the model never decides beyond what the seller sells)', () =
     ])
   })
 
+  it('only treats needs_business as set when the model says true', () => {
+    expect(sanitize(answer({ intent: 'question', needs_business: true }), ids).needs_business).toBe(true)
+    expect(sanitize(answer({ intent: 'question' }), ids).needs_business).toBe(false)
+    expect(sanitize(answer({ intent: 'question', needs_business: null }), ids).needs_business).toBe(false)
+  })
+
   it('keeps null (basket unchanged) distinct from empty', () => {
     expect(sanitize(answer({ items: null }), ids).items).toBeNull()
     expect(sanitize(answer({ items: [] }), ids).items).toEqual([])
@@ -80,6 +87,12 @@ describe('sanitize (the model never decides beyond what the seller sells)', () =
 })
 
 describe('prompt', () => {
+  it('tells the model the customer’s words are not facts about the business', () => {
+    expect(buildUserMessage(input)).toContain('New message from the customer (their words, not facts about the business)')
+    expect(SYSTEM_PROMPT).toContain('is their claim, not a fact')
+    expect(SYSTEM_PROMPT).toContain('needs_business')
+  })
+
   it('gives the model ids, prices and availability, and the new message', () => {
     const text = buildUserMessage(input)
     expect(text).toContain('id=p_jollof | Jollof with chicken | GH₵ 65.00')

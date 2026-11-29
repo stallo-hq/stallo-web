@@ -33,7 +33,7 @@ function fakes(extra: Parameters<typeof mockFetch>[0] = {}) {
     [`${EVOLUTION}/chat/markMessageAsRead/`]: () => ({ read: 'success' }),
     'sms.sasusync.com/api/v1/send': () => ({ success: true }),
     'api.anthropic.com/v1/messages': () =>
-      claudeAnswer({ intent: 'greeting', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, confidence: 0.95 }),
+      claudeAnswer({ intent: 'greeting', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, confidence: 0.95 }),
     ...extra,
   })
 }

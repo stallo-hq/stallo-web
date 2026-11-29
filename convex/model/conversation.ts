@@ -294,6 +294,18 @@ async function handleText(
     }
     case 'question':
     case 'other': {
+      if (extraction.needs_business) {
+        // Only the seller knows (location, hours, fees...): never let the model guess.
+        state.replies.push(copy.holding(seller.businessName))
+        await raiseAttention(ctx, {
+          sellerId: seller._id,
+          type: 'low_confidence',
+          orderId: state.order?._id,
+          inboundMessageId: inbound._id,
+          summary: `${customer.name ?? customer.phone} asked something only you can answer: “${input.text.slice(0, 200)}”. Reply to them on WhatsApp.`,
+        })
+        return
+      }
       state.replies.push(extraction.reply ?? copy.holding(seller.businessName))
       return
     }

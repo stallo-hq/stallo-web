@@ -18,7 +18,7 @@ const CUSTOMER = '+233201112222'
 const RIDER = '+233271234567'
 
 function answer(partial: Partial<Extraction>): Extraction {
-  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, confidence: 0.95, ...partial }
+  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, confidence: 0.95, ...partial }
 }
 
 let messageCounter = 0
@@ -303,6 +303,18 @@ describe('seller replies from their phone', () => {
     await whatsappWebhook(t, 'When do you open?')
     await settle(t)
     expect((await sent()).length).toBeGreaterThan(before)
+  })
+
+  it('never lets the assistant answer what only the seller knows', async () => {
+    const { t, answers, sent } = await world()
+    answers.push(answer({ intent: 'question', reply: 'We operate from our main branch in Osu.', needs_business: true }))
+    await whatsappWebhook(t, 'Is this your Osu branch? Do you have one in Kasoa?')
+    await settle(t)
+    const texts = (await sent()).map((m) => m.text)
+    expect(texts.some((text) => text?.includes('Osu'))).toBe(false)
+    expect(texts.at(-1)).toContain('will reply shortly')
+    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(items.some((i) => i.type === 'low_confidence' && i.summary.includes('only you can answer'))).toBe(true)
   })
 
   it('tells the assistant what the seller said', async () => {
