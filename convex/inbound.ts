@@ -13,6 +13,8 @@ import {
   describeLocation,
   handleCustomerMessage,
   recordSellerReply,
+  looksLikeBotLoop,
+  pauseForBotLoop,
   recordWhileSellerHandling,
   sellerIsHandling,
 } from './model/conversation'
@@ -151,6 +153,7 @@ type Context =
   | { kind: 'ignore' }
   | { kind: 'rider_pin'; deliveryId: Doc<'deliveries'>['_id']; pin: string }
   | { kind: 'seller_handling'; text: string }
+  | { kind: 'bot_loop'; text: string }
   | { kind: 'media'; text: string; mediaType: string }
   | {
       kind: 'image'
@@ -200,6 +203,8 @@ export const context = internalQuery({
       : null
     // The seller is replying by hand on their phone: don't answer over them.
     if (sellerIsHandling(conversation)) return { kind: 'seller_handling', text: describeMessage(raw) }
+    // Another bot answering ours: stop before it costs AI calls and the hourly limit.
+    if (await looksLikeBotLoop(ctx, seller._id, message.from)) return { kind: 'bot_loop', text: describeMessage(raw) }
 
     if (raw.type === 'image' && raw.jid && message.instance) {
       const products = await ctx.db
@@ -315,6 +320,7 @@ export const apply = internalMutation({
       v.object({ kind: v.literal('media'), text: v.string(), mediaType: v.string() }),
       v.object({ kind: v.literal('image'), text: v.string(), match: v.union(v.null(), pictureMatch) }),
       v.object({ kind: v.literal('seller_handling'), text: v.string() }),
+      v.object({ kind: v.literal('bot_loop'), text: v.string() }),
     ),
   },
   returns: v.null(),
@@ -324,6 +330,7 @@ export const apply = internalMutation({
     const seller = await ctx.db.get(message.sellerId)
     if (!seller) return null
     if (input.kind === 'seller_handling') await recordWhileSellerHandling(ctx, message, seller, input.text)
+    else if (input.kind === 'bot_loop') await pauseForBotLoop(ctx, message, seller, input.text)
     else await handleCustomerMessage(ctx, message, seller, input)
     await ctx.db.patch(id, { status: 'done', error: undefined })
     return null
@@ -389,7 +396,8 @@ export const processMessage = internalAction({
           return null
         }
         case 'seller_handling':
-          await ctx.runMutation(internal.inbound.apply, { id, input: { kind: 'seller_handling', text: c.text } })
+        case 'bot_loop':
+          await ctx.runMutation(internal.inbound.apply, { id, input: { kind: c.kind, text: c.text } })
           return null
         case 'media':
           await ctx.runMutation(internal.inbound.apply, { id, input: { kind: 'media', text: c.text, mediaType: c.mediaType } })

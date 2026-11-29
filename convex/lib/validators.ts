@@ -58,6 +58,7 @@ export const attentionType = v.union(
   v.literal('refund_failed'),
   v.literal('message_failed'),
   v.literal('whatsapp_disconnected'),
+  v.literal('auto_reply_loop'),
 )
 
 /** Which number a message goes out from. Only `seller` is used now; `platform` is legacy (Meta, ADR 0001). */

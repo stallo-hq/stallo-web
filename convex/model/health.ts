@@ -20,6 +20,7 @@ const LABELS: Record<string, [string, string]> = {
   refund_failed: ['failed refund', 'failed refunds'],
   message_failed: ['message not sent', 'messages not sent'],
   whatsapp_disconnected: ['WhatsApp unlinked', 'WhatsApp unlinked'],
+  auto_reply_loop: ['chat paused (automatic replies)', 'chats paused (automatic replies)'],
 }
 
 /** Plain-text report, short enough to read on a phone. Problems first. */
