@@ -1,4 +1,4 @@
-import { CreditCard, MessageCircle, Smartphone } from 'lucide-react'
+import { CreditCard, MessageCircle, Smartphone, TriangleAlert } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { Button } from '../../components/ui/Button'
@@ -127,6 +127,7 @@ function LinkWhatsApp({
 
   return (
     <>
+      <LinkRisk />
       {status.pairingAvailable && (
         <Segmented
           label="How to link"
@@ -198,6 +199,23 @@ function LinkWhatsApp({
         Stallo stays quiet in that chat for 3 hours.
       </p>
     </>
+  )
+}
+
+/** Sellers decide knowingly: the linked-device connection isn't one WhatsApp supports (ADR 0002). */
+function LinkRisk() {
+  return (
+    <div className={styles.notice} role="note">
+      <TriangleAlert size={18} aria-hidden className={styles.noticeIcon} />
+      <div>
+        <p className={styles.noticeTitle}>Before you link</p>
+        <p>
+          Stallo connects as a linked device, which WhatsApp doesn’t officially support for businesses. In rare cases WhatsApp may
+          restrict or ban a linked number. Stallo keeps to careful limits to lower the risk, but it can’t remove it.
+        </p>
+        <p>If losing this number would hurt your business, link a second number instead. We’re working on an official WhatsApp connection.</p>
+      </div>
+    </div>
   )
 }
 
