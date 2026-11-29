@@ -150,15 +150,15 @@ export const markSent = internalMutation({
 })
 
 export const markFailed = internalMutation({
-  args: { id: v.id('outboundMessages'), error: v.string(), retryInMs: v.optional(v.number()), tryInstead: v.optional(v.literal('sms')) },
+  args: { id: v.id('outboundMessages'), error: v.string(), retry: v.optional(v.boolean()), tryInstead: v.optional(v.literal('sms')) },
   returns: v.null(),
-  handler: async (ctx, { id, error, retryInMs, tryInstead }) => {
+  handler: async (ctx, { id, error, retry, tryInstead }) => {
     const message = await ctx.db.get(id)
     if (message === null || message.status !== 'pending') return null
     const attempts = (message.attempts ?? 0) + 1
-    if (retryInMs !== undefined && attempts < MAX_ATTEMPTS) {
+    if (retry === true && attempts < MAX_ATTEMPTS) {
       await ctx.db.patch(id, { attempts, error, sendingAt: undefined, sentAt: undefined })
-      await ctx.scheduler.runAfter(retryInMs, internal.outbound.send, { id })
+      await ctx.scheduler.runAfter(retryDelay(attempts), internal.outbound.send, { id })
       return null
     }
     // WhatsApp can't take it, but it must arrive: try SMS once.
@@ -172,8 +172,13 @@ export const markFailed = internalMutation({
   },
 })
 
-function backoff(attempt: number): number {
-  return Math.min(60_000, 2000 * 2 ** attempt) + Math.floor(Math.random() * 1000)
+// Waits after the 1st, 2nd, 3rd and 4th failure: about 3.5 minutes in all, so a
+// reply survives the WhatsApp server restarting (it can take 1 to 2 minutes).
+const RETRY_DELAYS_MS = [5_000, 20_000, 60_000, 120_000]
+
+export function retryDelay(failures: number): number {
+  const base = RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length) - 1] ?? RETRY_DELAYS_MS[0]
+  return base + Math.floor(Math.random() * 1000)
 }
 
 function errorText(error: unknown): string {
@@ -193,7 +198,7 @@ export const send = internalAction({
         await ctx.runMutation(internal.outbound.markSent, { id, via: 'sms' })
       } catch (error) {
         const retryable = !(error instanceof SmsError) || error.code === 'UNAVAILABLE'
-        await ctx.runMutation(internal.outbound.markFailed, { id, error: `SMS: ${errorText(error)}`, retryInMs: retryable ? backoff(1) : undefined })
+        await ctx.runMutation(internal.outbound.markFailed, { id, error: `SMS: ${errorText(error)}`, retry: retryable })
       }
       return null
     }
@@ -230,7 +235,7 @@ export const deliver = internalAction({
       await ctx.runMutation(internal.outbound.markFailed, {
         id,
         error: errorText(error),
-        retryInMs: retryable ? backoff(0) : undefined,
+        retry: retryable,
         tryInstead: 'sms',
       })
     }
