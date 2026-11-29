@@ -421,6 +421,20 @@ export const callerInstance = internalQuery({
   handler: async (ctx) => (await requireSeller(ctx)).whatsappInstance ?? null,
 })
 
+/**
+ * The seller is unlinking on purpose: mark them unlinked first, so the "session closed"
+ * news that logging out triggers doesn't alert them as if WhatsApp had dropped.
+ */
+export const beginDisconnect = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const seller = await requireSeller(ctx)
+    if (seller.whatsappConnectedAt !== undefined) await ctx.db.patch(seller._id, { whatsappConnectedAt: undefined })
+    return null
+  },
+})
+
 export const clear = internalMutation({
   args: {},
   returns: v.null(),
@@ -439,6 +453,7 @@ export const disconnect = action({
   returns: v.null(),
   handler: async (ctx): Promise<null> => {
     const instance = await ctx.runQuery(internal.whatsappConnect.callerInstance, {})
+    await ctx.runMutation(internal.whatsappConnect.beginDisconnect, {})
     if (instance !== null) {
       try {
         await removeInstance(instance)

@@ -430,13 +430,24 @@ describe('linking WhatsApp by QR code', () => {
     expect(calls.some((c) => c.url.includes(`/instance/logout/${instance}`))).toBe(true)
   })
 
-  it('unlinks on request', async () => {
+  it('unlinks on request, without alerting the seller', async () => {
     const t = setup()
-    const calls = linkFakes()
+    vi.stubEnv('SMS_TEST_MODE', 'true')
     const { as } = await linkedSeller(t)
+    // Logging out makes Evolution report the session closed, as it would for a real drop.
+    const calls = mockFetch({
+      [`${EVOLUTION}/instance/logout/`]: async () => {
+        await webhook(t, { event: 'connection.update', instance: INSTANCE, data: { state: 'close', statusReason: 401 } })
+        return { status: 'SUCCESS' }
+      },
+      [`${EVOLUTION}/instance/delete/`]: () => ({ status: 'SUCCESS' }),
+    })
     await as.action(api.whatsappConnect.disconnect, {})
+    await settle(t)
     expect(calls.some((c) => c.url.includes(`/instance/delete/${INSTANCE}`))).toBe(true)
     expect(await as.query(api.whatsappConnect.status, {})).toMatchObject({ state: 'none' })
+    expect(await t.run((ctx) => ctx.db.query('attentionItems').collect())).toEqual([])
+    expect(await t.run((ctx) => ctx.db.query('outboundMessages').collect())).toEqual([])
   })
 
   it('says linking isn’t available until Evolution is configured', async () => {
