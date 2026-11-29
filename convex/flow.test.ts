@@ -18,7 +18,7 @@ const CUSTOMER = '+233201112222'
 const RIDER = '+233271234567'
 
 function answer(partial: Partial<Extraction>): Extraction {
-  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, confidence: 0.95, ...partial }
+  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, confidence: 0.95, ...partial }
 }
 
 let messageCounter = 0
@@ -303,6 +303,44 @@ describe('seller replies from their phone', () => {
     await whatsappWebhook(t, 'When do you open?')
     await settle(t)
     expect((await sent()).length).toBeGreaterThan(before)
+  })
+
+  it('never lets the assistant answer what only the seller knows', async () => {
+    const { t, answers, sent } = await world()
+    answers.push(answer({ intent: 'question', reply: 'We operate from our main branch in Osu.', needs_business: true }))
+    await whatsappWebhook(t, 'Is this your Osu branch? Do you have one in Kasoa?')
+    await settle(t)
+    const texts = (await sent()).map((m) => m.text)
+    expect(texts.some((text) => text?.includes('Osu'))).toBe(false)
+    expect(texts.at(-1)).toContain('will reply shortly')
+    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(items.some((i) => i.type === 'low_confidence' && i.summary.includes('only you can answer'))).toBe(true)
+  })
+
+  it('stops replying to another bot and tells the seller once', async () => {
+    const { t, sent } = await world()
+    for (let i = 0; i < 12; i++) {
+      await whatsappWebhook(t, `Welcome to Ben’s Kitchen. Reply 1 for menu (${i})`)
+      await settle(t)
+    }
+    const replies = (await sent()).filter((m) => m.recipient === CUSTOMER).length
+    expect(replies).toBeGreaterThanOrEqual(5)
+    expect(replies).toBeLessThanOrEqual(6)
+    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(items.filter((i) => i.type === 'auto_reply_loop')).toHaveLength(1)
+    const conversation = await t.run((ctx) => ctx.db.query('conversations').first())
+    expect(conversation?.sellerActiveUntil).toBeGreaterThan(Date.now() + 50 * 60_000)
+  })
+
+  it('keeps answering a customer who sends a few quick messages', async () => {
+    const { t, sent } = await world()
+    for (const text of ['Hi', 'I want jollof', 'with chicken', 'how much']) {
+      await whatsappWebhook(t, text)
+      await settle(t)
+    }
+    expect((await sent()).filter((m) => m.recipient === CUSTOMER)).toHaveLength(4)
+    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(items.some((i) => i.type === 'auto_reply_loop')).toBe(false)
   })
 
   it('tells the assistant what the seller said', async () => {

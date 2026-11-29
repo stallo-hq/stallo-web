@@ -1,6 +1,6 @@
 import type { Doc, Id } from '../_generated/dataModel'
 import { internal } from '../_generated/api'
-import type { MutationCtx } from '../_generated/server'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
 import type { Extraction } from '../integrations/assistant'
 import { decide, type PictureMatch } from '../integrations/vision'
 import { findDigitalAddress } from '../lib/address'
@@ -96,6 +96,56 @@ export async function recordSellerReply(
   await ctx.db.patch(conversation._id, {
     history: [...history, { from: 'seller' as const, text: reply.text.slice(0, 500), at: now, id: reply.id }].slice(-HISTORY_LIMIT),
     sellerActiveUntil: now + SELLER_QUIET_MS,
+  })
+}
+
+/**
+ * Two bots answering each other. Some sellers already run an auto-reply bot on
+ * their WhatsApp; it answers Stallo, Stallo answers it, and so on, burning the
+ * hourly limit and risking the number. When Stallo has already replied this many
+ * times in a short window and the other side keeps firing back, Stallo goes quiet
+ * in that chat (the same pause as a human takeover, so the seller can hand it back
+ * from the dashboard) and tells the seller once.
+ */
+export const BOT_WINDOW_MS = 2 * 60 * 1000
+export const BOT_REPLIES = 5
+export const BOT_INBOUND = 6
+export const BOT_PAUSE_MS = 60 * 60 * 1000
+
+export async function looksLikeBotLoop(ctx: QueryCtx, sellerId: Id<'sellers'>, phone: string, now = Date.now()): Promise<boolean> {
+  const since = now - BOT_WINDOW_MS
+  const inbound = await ctx.db
+    .query('inboundMessages')
+    .withIndex('by_seller_from_received', (q) => q.eq('sellerId', sellerId).eq('from', phone).gt('receivedAt', since))
+    .take(BOT_INBOUND)
+  if (inbound.length < BOT_INBOUND) return false
+  let replies = 0
+  for (const status of ['done', 'pending'] as const) {
+    const recent = await ctx.db
+      .query('outboundMessages')
+      .withIndex('by_seller_recipient_status', (q) => q.eq('sellerId', sellerId).eq('recipient', phone).eq('status', status))
+      .order('desc')
+      .take(BOT_REPLIES * 2)
+    replies += recent.filter((m) => m._creationTime > since).length
+  }
+  return replies >= BOT_REPLIES
+}
+
+/** Stop replying in a chat that looks like another bot, and tell the seller. */
+export async function pauseForBotLoop(ctx: MutationCtx, inbound: Doc<'inboundMessages'>, seller: Doc<'sellers'>, text: string) {
+  const customer = await findOrCreateCustomer(ctx, seller._id, inbound.from!, inbound.profileName)
+  const conversation = await findOrCreateConversation(ctx, seller._id, customer._id)
+  const now = Date.now()
+  await ctx.db.patch(conversation._id, {
+    history: [...(conversation.history ?? []), { from: 'customer' as const, text: text.slice(0, 500), at: now }].slice(-HISTORY_LIMIT),
+    lastInboundAt: now,
+    sellerActiveUntil: now + BOT_PAUSE_MS,
+  })
+  await raiseAttention(ctx, {
+    sellerId: seller._id,
+    type: 'auto_reply_loop',
+    inboundMessageId: inbound._id,
+    summary: `${customer.name ?? customer.phone} is answering every message instantly, like an automatic reply bot, so Stallo stopped replying in that chat for an hour. If it's a real customer, reply to them yourself or let Stallo reply again.`,
   })
 }
 
@@ -294,6 +344,18 @@ async function handleText(
     }
     case 'question':
     case 'other': {
+      if (extraction.needs_business) {
+        // Only the seller knows (location, hours, fees...): never let the model guess.
+        state.replies.push(copy.holding(seller.businessName))
+        await raiseAttention(ctx, {
+          sellerId: seller._id,
+          type: 'low_confidence',
+          orderId: state.order?._id,
+          inboundMessageId: inbound._id,
+          summary: `${customer.name ?? customer.phone} asked something only you can answer: “${input.text.slice(0, 200)}”. Reply to them on WhatsApp.`,
+        })
+        return
+      }
       state.replies.push(extraction.reply ?? copy.holding(seller.businessName))
       return
     }
