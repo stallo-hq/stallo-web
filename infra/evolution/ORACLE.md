@@ -41,7 +41,7 @@ If it complains the key file is too open, run once: `icacls C:\path\to\ssh-key.k
 Then, on the server:
 
 ```
-git clone --depth 1 -b feat/product-matching https://github.com/stallo-hq/stallo-web.git
+git clone --depth 1 https://github.com/stallo-hq/stallo-web.git
 cd stallo-web/infra/evolution
 bash setup-server.sh
 ```
