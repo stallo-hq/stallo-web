@@ -3,7 +3,7 @@ import { claudeAnswer, mockFetch, seller, setup, type T } from '../test/convexTe
 import { WEBHOOK_SECRET, evolutionAuth, textUpsert } from '../test/evolution'
 import { api, internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
-import { HOURLY_LIMIT_NEW, retryDelay, typingMs } from './outbound'
+import { HOURLY_LIMIT_NEW, NOT_LINKED, failedMessageSummary, retryDelay, typingMs } from './outbound'
 
 /**
  * The safety rules around the seller's linked WhatsApp (ADR 0002): inbound only,
@@ -149,6 +149,28 @@ describe('retries', () => {
     expect(last.scheduledTime - Date.now()).toBeGreaterThanOrEqual(120_000)
     await t.mutation(internal.outbound.markFailed, { id, error: 'HTTP 502', retry: true })
     expect((await message(t, id)).status).not.toBe('pending')
+    // The seller gets plain words and what to do; the technical error stays on the message.
+    expect((await message(t, id)).error).toBe('HTTP 502')
+    const [item] = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(item.summary).not.toMatch(/HTTP|502|Error/)
+    expect(item.summary).toContain('reply to them yourself')
+  })
+})
+
+describe('failed message summary', () => {
+  it('never shows technical errors to the seller', () => {
+    for (const error of ['HTTP 502', 'Error: Connection Closed', 'SMS: UNAVAILABLE', 'fetch failed']) {
+      const text = failedMessageSummary('Kofi (+233201112222)', error, 'Hello, welcome to Ama’s Kitchen. What would you like to order today?')
+      expect(text).not.toContain(error)
+      expect(text).toContain('Kofi (+233201112222)')
+      expect(text).toContain('“Hello, welcome to Ama’s Kitchen.')
+    }
+  })
+
+  it('says when the reason is an unlinked WhatsApp', () => {
+    expect(failedMessageSummary('+233201112222', NOT_LINKED, undefined)).toBe(
+      'Stallo couldn’t reply to +233201112222 because your WhatsApp is unlinked. Reply to them yourself.',
+    )
   })
 })
 
