@@ -50,13 +50,37 @@ async function lastInboundFrom(ctx: MutationCtx, message: Doc<'outboundMessages'
     .first()
 }
 
+export const NOT_LINKED = 'WhatsApp is not linked'
+export const OUTSIDE_WINDOW = 'they haven’t written to you in the last 24 hours, so Stallo can’t message them first'
+
+/**
+ * What the seller reads when a message couldn't go. Plain words and what to do
+ * next; the technical error stays on the message for us (health report, logs).
+ */
+export function failedMessageSummary(who: string, error: string, text: string | undefined): string {
+  const quote = text ? ` The message was: “${text.length > 80 ? `${text.slice(0, 80).trimEnd()}…` : text}”` : ''
+  if (error === NOT_LINKED) return `Stallo couldn’t reply to ${who} because your WhatsApp is unlinked. Reply to them yourself.${quote}`
+  if (error === OUTSIDE_WINDOW) return `Stallo couldn’t message ${who}: ${OUTSIDE_WINDOW}.${quote}`
+  return `Stallo couldn’t reach WhatsApp to message ${who}, even after trying again. Please reply to them yourself.${quote}`
+}
+
+async function recipientName(ctx: MutationCtx, message: Doc<'outboundMessages'>): Promise<string> {
+  const seller = await ctx.db.get(message.sellerId)
+  if (seller?.phone === message.recipient) return 'you'
+  const customer = await ctx.db
+    .query('customers')
+    .withIndex('by_seller_and_phone', (q) => q.eq('sellerId', message.sellerId).eq('phone', message.recipient))
+    .unique()
+  return customer?.name ? `${customer.name} (${message.recipient})` : message.recipient
+}
+
 async function giveUp(ctx: MutationCtx, message: Doc<'outboundMessages'>, error: string) {
   await ctx.db.patch(message._id, { status: 'failed', error, sendingAt: undefined, sentAt: undefined })
   await raiseAttention(ctx, {
     sellerId: message.sellerId,
     type: 'message_failed',
     orderId: message.orderId,
-    summary: `A message to ${message.recipient} was not sent: ${error}`,
+    summary: failedMessageSummary(await recipientName(ctx, message), error, message.text),
   })
 }
 
@@ -101,7 +125,7 @@ export const claim = internalMutation({
         await ctx.db.patch(id, { sendingAt: now })
         return { kind: 'sms', to: message.recipient, text: message.text }
       }
-      await giveUp(ctx, message, !linked ? 'WhatsApp is not linked' : 'they haven’t written to you in the last 24 hours, so Stallo can’t message them first')
+      await giveUp(ctx, message, !linked ? NOT_LINKED : OUTSIDE_WINDOW)
       return null
     }
 
