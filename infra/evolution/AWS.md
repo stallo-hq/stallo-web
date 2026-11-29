@@ -1,6 +1,6 @@
 # Run the WhatsApp gateway on AWS (EC2 + Neon)
 
-Evolution runs on a small AWS server with 2 GB of memory and keeps its data in the same **Neon** database as before. Caddy gives it HTTPS at a subdomain of Stallo's domain, for example `wa.<your-domain>`.
+Evolution runs on a small AWS server with 2 GB of memory and keeps its data in the same **Neon** database as before. Caddy gives it HTTPS at `wa.mystallo.com`, a subdomain of Stallo's domain.
 
 Why: on Render's free plan (512 MB) the server crashed each time a phone was linked, because WhatsApp sends every contact at once and the server ran out of room. 2 GB plus swap is plenty.
 
@@ -32,7 +32,7 @@ Without this the address changes when the server restarts.
 
 ## 3. Vercel: point the subdomain at it
 
-1. Vercel → **Domains** → Stallo's domain → **DNS Records** → Add:
+1. Vercel → your team's **Domains** page (the top-level one, not the project's Settings → Domains) → `mystallo.com` → **DNS Records** → Add:
    - Name: `wa`
    - Type: `A`
    - Value: the Elastic IP
@@ -40,7 +40,7 @@ Without this the address changes when the server restarts.
 2. Check it on your laptop (PowerShell). After a minute or two it should show the Elastic IP:
 
 ```
-nslookup wa.<your-domain>
+nslookup wa.mystallo.com
 ```
 
 ## 4. Get the database string
@@ -73,7 +73,7 @@ Do this at a quiet time. Two servers must never use the same database at once: t
    ```
    git clone --depth 1 https://github.com/stallo-hq/stallo-web.git
    cd stallo-web/infra/evolution
-   EVOLUTION_DOMAIN=wa.<your-domain> bash setup-server.sh
+   EVOLUTION_DOMAIN=wa.mystallo.com bash setup-server.sh
    ```
 
    It installs Docker, adds swap, asks for the database string (hidden while you paste), makes a new API key, and starts Evolution and Caddy.
@@ -81,7 +81,7 @@ Do this at a quiet time. Two servers must never use the same database at once: t
 4. Check it answers (from the server or your laptop). It should return a short JSON welcome with `"version":"2.3.8"`. If you get a certificate error, wait a minute and try again.
 
    ```
-   curl -s https://wa.<your-domain>
+   curl -s https://wa.mystallo.com
    ```
 
 5. Show the new API key (on the server) and copy it:
@@ -93,7 +93,7 @@ Do this at a quiet time. Two servers must never use the same database at once: t
 6. On your laptop, in `frontend/`, point production at the new server and re-register the webhooks. Keep `EVOLUTION_WEBHOOK_SECRET` as it is.
 
    ```
-   npx convex env set EVOLUTION_API_URL https://wa.<your-domain> --prod
+   npx convex env set EVOLUTION_API_URL https://wa.mystallo.com --prod
    npx convex env set EVOLUTION_API_KEY <the key from step 5> --prod
    npx convex run --prod whatsappConnect:refreshWebhooks
    ```
