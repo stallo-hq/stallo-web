@@ -3,7 +3,7 @@ import { claudeAnswer, mockFetch, seller, setup, type T } from '../test/convexTe
 import { WEBHOOK_SECRET, evolutionAuth, textUpsert } from '../test/evolution'
 import { api, internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
-import { HOURLY_LIMIT_NEW, typingMs } from './outbound'
+import { HOURLY_LIMIT_NEW, retryDelay, typingMs } from './outbound'
 
 /**
  * The safety rules around the seller's linked WhatsApp (ADR 0002): inbound only,
@@ -126,6 +126,29 @@ describe('seen, typing, send', () => {
       }
     }
     expect(typingMs('x'.repeat(200), 0.5)).toBeGreaterThan(typingMs('ok', 0.5))
+  })
+})
+
+describe('retries', () => {
+  it('waits longer after each failure, about 3.5 minutes in all', () => {
+    const waits = [1, 2, 3, 4].map((n) => retryDelay(n))
+    for (let i = 1; i < waits.length; i++) expect(waits[i]).toBeGreaterThan(waits[i - 1])
+    expect(waits.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(3 * 60 * 1000)
+  })
+
+  it('keeps a reply through a WhatsApp server restart instead of giving up in seconds', async () => {
+    const t = setup()
+    const { sellerId } = await linkedSeller(t)
+    const id = await queue(t, sellerId, 'Your order is ready')
+    const scheduled = () => t.run((ctx) => ctx.db.system.query('_scheduled_functions').collect())
+    for (let i = 1; i <= 4; i++) {
+      await t.mutation(internal.outbound.markFailed, { id, error: 'HTTP 502', retry: true })
+      expect((await message(t, id)).status).toBe('pending')
+    }
+    const last = (await scheduled()).at(-1)!
+    expect(last.scheduledTime - Date.now()).toBeGreaterThanOrEqual(120_000)
+    await t.mutation(internal.outbound.markFailed, { id, error: 'HTTP 502', retry: true })
+    expect((await message(t, id)).status).not.toBe('pending')
   })
 })
 
