@@ -166,6 +166,36 @@ export const copy = {
     return `Thanks. I've passed your message about order ${orderLabel(order)} to ${business}. They will reply to you shortly.`
   },
 
+  /** "Where is my order?" answered from the order itself. */
+  orderStatus(business: string, order: Order & Pick<Doc<'orders'>, 'status'>, riderName: string | null) {
+    if (order.status === 'dispatched') {
+      return `Order ${orderLabel(order)} is on the way${riderName ? ` with ${riderName}` : ''}. Give the rider your delivery code when it arrives. If you need the code again, reply "code".`
+    }
+    if (order.status === 'delivery_failed') {
+      return `The rider couldn't deliver order ${orderLabel(order)}. ${business} will contact you to arrange it.`
+    }
+    return `Order ${orderLabel(order)} is paid and ${business} is getting it ready. You'll get your delivery code when it's on the way.`
+  },
+
+  /** They want to change where a paid order goes, but didn't say to what yet. */
+  askChangeDetails(order: Order) {
+    return `Sure. Send the new address, or the name and phone number of the person receiving it, and I'll update order ${orderLabel(order)}.`
+  },
+
+  /** A paid order's address or receiver was changed. */
+  orderChanged(order: Order, { rider, newCode }: { rider: boolean; newCode: boolean }) {
+    const receiver = receiverLabel(order)
+    const to = [receiver ? `to ${receiver}` : null, order.address ? `at ${order.address}` : null].filter(Boolean).join(' ')
+    const riderLine = rider ? ' I have told the rider.' : ''
+    const code = newCode ? ` ${order.recipientName ?? 'The receiver'} will get a new delivery code by SMS, and the old code no longer works.` : ''
+    return `Done. Order ${orderLabel(order)} will now go ${to}.${riderLine}${code}`
+  },
+
+  /** The order is already out and was changed once: anything more goes through the seller. */
+  changeNeedsSeller(order: Order, business: string) {
+    return `Order ${orderLabel(order)} is already with the rider and was changed once, so I've passed this to ${business}. They will reply to you shortly.`
+  },
+
   nothingToCancel() {
     return `No problem. Message us any time you'd like to order.`
   },
@@ -220,6 +250,14 @@ export const copy = {
     const who = receiver ? `Deliver to: ${receiver}\nOrdered by: ${customer}` : `Customer: ${customer}`
     const digital = order.digitalAddress ? `\nDigital address: ${order.digitalAddress}` : ''
     return `New delivery for ${business}: order ${orderLabel(order)}.\n${who}\nAddress: ${order.address ?? 'ask the customer'}${digital}\n\nOpen this page for details and to confirm delivery:\n${link}\n\nWhen you hand over the order, ask for the 4-digit delivery code and enter it on that page.`
+  },
+
+  /** SMS to the rider when the customer changes where the order goes. */
+  riderOrderChanged(business: string, order: Order) {
+    const receiver = receiverLabel(order)
+    const who = receiver ? `\nDeliver to: ${receiver}` : ''
+    const digital = order.digitalAddress ? `\nDigital address: ${order.digitalAddress}` : ''
+    return `Change for order ${orderLabel(order)} from ${business}.${who}\nAddress: ${order.address ?? 'ask the customer'}${digital}\n\nThe delivery link you have shows the new details.`
   },
 
   riderDelivered(order: Order) {

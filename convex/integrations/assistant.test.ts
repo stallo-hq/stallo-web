@@ -21,7 +21,7 @@ function answer(partial: Partial<Extraction>): Extraction {
     pay_with: null,
     unmatched: [],
     needs_business: null,
-    about_paid_order: null,
+    paid_order_request: null,
     reply: null,
     confidence: 0.95,
     ...partial,
@@ -151,15 +151,15 @@ describe('extract', () => {
 })
 
 describe('orders already paid', () => {
-  it('tells the model about the paid order and that only the business can change it', () => {
+  it('tells the model about the paid order, with examples in English, Twi and Pidgin', () => {
     const message = buildUserMessage({ ...input, paidOrder: '#1003: 1 × Jollof with chicken, out for delivery', message: 'Okay but I want it delivered to someone else' })
-    expect(message).toContain('Order already paid (only the business can change it): #1003: 1 × Jollof with chicken, out for delivery')
-    expect(SYSTEM_PROMPT).toContain('Me nneɛma no aduru he?')
+    expect(message).toContain('Order already paid, not yet delivered: #1003: 1 × Jollof with chicken, out for delivery')
+    for (const sample of ['Me nneɛma no aduru he?', 'Change am go Kasoa', 'I want my money back']) expect(SYSTEM_PROMPT).toContain(sample)
   })
 
-  it('only treats about_paid_order as set when the model says true', () => {
+  it('keeps only the request kinds the program knows', () => {
     const ids = new Set(['p_jollof'])
-    expect(sanitize(answer({ intent: 'other', about_paid_order: true }), ids).about_paid_order).toBe(true)
-    expect(sanitize(answer({ intent: 'other', about_paid_order: null }), ids).about_paid_order).toBe(false)
+    expect(sanitize(answer({ intent: 'other', paid_order_request: 'change_delivery' }), ids).paid_order_request).toBe('change_delivery')
+    expect(sanitize(answer({ intent: 'other', paid_order_request: 'refund' as never }), ids).paid_order_request).toBeNull()
   })
 })

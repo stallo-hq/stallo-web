@@ -223,6 +223,8 @@ export default defineSchema({
     cashDuePesewas: v.optional(v.number()),
     cashStatus: v.optional(cashStatus),
     deliveryId: v.optional(v.id('deliveries')),
+    // Address or receiver changes the customer made while the order was with a rider (one is allowed).
+    changesWhileOut: v.optional(v.number()),
     paymentUrl: v.optional(v.string()),
     note: v.optional(v.string()),
     timeline: v.array(v.object({ status: orderStatus, at: v.number(), note: v.optional(v.string()) })),
