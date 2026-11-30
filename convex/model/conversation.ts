@@ -6,11 +6,11 @@ import { decide, type PictureMatch } from '../integrations/vision'
 import { findDigitalAddress } from '../lib/address'
 import { toE164Ghana } from '../lib/phone'
 import { raiseAttention } from './attention'
-import { copy } from './copy'
+import { copy, receiverLabel } from './copy'
 import { calculateFee, cashAllowed, sellerFeeConfig } from './fees'
 import { onlineAmount, startFulfilment } from './fulfilment'
 import { inProgressOrder, nextOrderNumber, orderLabel, subtotalOf, transition } from './orders'
-import { queueInOrder } from './outbound'
+import { queueInOrder, queueMessage } from './outbound'
 
 /**
  * What happens when a customer writes to a seller. The assistant only says what
@@ -199,8 +199,12 @@ export async function handleCustomerMessage(
     await handlePicture(ctx, state, inbound, input)
   } else if (input.kind === 'location') {
     await ctx.db.patch(customer._id, { lastAddress: input.address })
+    const paid = state.order ? null : await inProgressOrder(ctx, seller._id, customer._id)
     if (state.order && state.order.status !== 'awaiting_payment') {
       await updateBasket(ctx, state, { items: null, address: input.address, location: input.location, unmatched: [] })
+    } else if (paid) {
+      // A map pin after paying is where the order should go.
+      await changePaidOrder(ctx, state, inbound, paid, input.text, { address: input.address, location: input.location })
     } else {
       state.replies.push(`Thanks, I've saved your location. ${copy.askWhatToOrder(products.filter((p) => p.active))}`)
     }
@@ -293,21 +297,24 @@ async function handleText(
     }
   }
 
-  // About an order that's already paid (change the receiver, where is it, cancel...):
-  // only the seller can act on it, so pass it on instead of starting a new order.
+  // About an order that's already paid. Stallo answers "where is it" and makes safe
+  // delivery changes itself; money and complaints go to the seller. Never a new order.
   const wantsNoNewItems = extraction.items === null || extraction.items.length === 0
-  if (state.order === null && wantsNoNewItems && (extraction.about_paid_order || extraction.intent === 'cancel')) {
+  const request = extraction.paid_order_request ?? (extraction.intent === 'cancel' ? 'cancel' : null)
+  if (state.order === null && wantsNoNewItems && request) {
     const paid = await inProgressOrder(ctx, seller._id, customer._id)
     if (paid) {
-      state.replies.push(copy.aboutPaidOrder(paid, seller.businessName))
-      await raiseAttention(ctx, {
-        sellerId: seller._id,
-        type: 'low_confidence',
-        orderId: paid._id,
-        inboundMessageId: inbound._id,
-        summary: `${customer.name ?? customer.phone} wrote about paid order ${orderLabel(paid)}: “${input.text.slice(0, 200)}”. Reply to them on WhatsApp.`,
-        notify: true,
-      })
+      if (request === 'where') {
+        const delivery = paid.deliveryId ? await ctx.db.get(paid.deliveryId) : null
+        state.replies.push(copy.orderStatus(seller.businessName, paid, delivery?.riderName ?? null))
+      } else if (request === 'change_delivery') {
+        await changePaidOrder(ctx, state, inbound, paid, input.text, {
+          ...deliveryDetails(extraction),
+          address: extraction.address,
+        })
+      } else {
+        await passToSeller(ctx, state, inbound, paid, input.text)
+      }
       return
     }
   }
@@ -410,6 +417,109 @@ async function handleText(
       await updateBasket(ctx, state, { ...deliveryDetails(extraction), items: extraction.items, unmatched: extraction.unmatched })
       return
     }
+  }
+}
+
+/**
+ * Paid orders. The customer can change where one goes without the seller: freely
+ * before it leaves, and once while it's with the rider (the rider gets an SMS and
+ * a new receiver gets a new delivery code). Anything about money, complaints, a
+ * second change on the road, or an address outside the delivery areas goes to
+ * the seller.
+ */
+export const CHANGES_WHILE_OUT = 1
+
+async function passToSeller(
+  ctx: MutationCtx,
+  state: State,
+  inbound: Doc<'inboundMessages'>,
+  order: Doc<'orders'>,
+  text: string,
+  options: { reply?: string; summary?: string } = {},
+) {
+  const { seller, customer } = state
+  const who = customer.name ?? customer.phone
+  state.replies.push(options.reply ?? copy.aboutPaidOrder(order, seller.businessName))
+  await raiseAttention(ctx, {
+    sellerId: seller._id,
+    type: 'low_confidence',
+    orderId: order._id,
+    inboundMessageId: inbound._id,
+    summary: options.summary ?? `${who} wrote about paid order ${orderLabel(order)}: “${text.slice(0, 200)}”. Reply to them on WhatsApp.`,
+    notify: true,
+    addToOpen: true,
+  })
+}
+
+async function changePaidOrder(
+  ctx: MutationCtx,
+  state: State,
+  inbound: Doc<'inboundMessages'>,
+  order: Doc<'orders'>,
+  text: string,
+  change: {
+    address: string | null
+    location?: { lat: number; lng: number }
+    recipient?: { name: string | null; phone: string | null }
+    outsideArea?: boolean | null
+  },
+) {
+  const { seller, customer } = state
+  const who = customer.name ?? customer.phone
+  const recipient = change.recipient
+  if (!change.address && !change.location && !recipient?.name && !recipient?.phone) {
+    state.replies.push(copy.askChangeDetails(order))
+    return
+  }
+
+  const out = order.status === 'dispatched'
+  if (out && (order.changesWhileOut ?? 0) >= CHANGES_WHILE_OUT) {
+    await passToSeller(ctx, state, inbound, order, text, {
+      reply: copy.changeNeedsSeller(order, seller.businessName),
+      summary: `${who} wants to change order ${orderLabel(order)} again while it's with the rider: “${text.slice(0, 200)}”. Tell the rider or reply to them on WhatsApp.`,
+    })
+    return
+  }
+
+  const addressChanged = Boolean(change.address) && change.address !== order.address
+  const address = addressChanged ? change.address : (order.address ?? null)
+  const { fields, notes } = deliveryFields(state, order, change, address, addressChanged)
+  if (fields.outsideDeliveryArea) {
+    await passToSeller(ctx, state, inbound, order, text, {
+      reply: `${copy.outsideDeliveryArea(seller.businessName, seller.deliveryAreas ?? '')} I haven’t changed order ${orderLabel(order)} yet.`,
+      summary: `${who} wants paid order ${orderLabel(order)} delivered to “${change.address}”, which may be outside your delivery areas. Reply to them on WhatsApp.`,
+    })
+    return
+  }
+
+  // A new receiver named without a number: the old receiver's number no longer applies.
+  const newName = fields.recipientName !== undefined && fields.recipientName !== order.recipientName
+  if (newName && fields.recipientPhone === undefined) fields.recipientPhone = undefined
+  const newPhone = 'recipientPhone' in fields && fields.recipientPhone !== order.recipientPhone
+  if (!addressChanged && !change.location && !newName && !newPhone) {
+    state.replies.push(...(notes.length > 0 ? notes : [copy.askChangeDetails(order)]))
+    return
+  }
+
+  const now = Date.now()
+  const preview = { ...order, ...fields, address: address ?? undefined }
+  const what = [receiverLabel(preview) ? `to ${receiverLabel(preview)}` : null, preview.address ? `at ${preview.address}` : null].filter(Boolean).join(' ')
+  await ctx.db.patch(order._id, {
+    ...fields,
+    ...(addressChanged ? { address: change.address! } : {}),
+    ...(out ? { changesWhileOut: (order.changesWhileOut ?? 0) + 1 } : {}),
+    timeline: [...order.timeline, { status: order.status, at: now, note: `Customer changed the delivery: now ${what}`.slice(0, 300) }],
+  })
+  const updated = (await ctx.db.get(order._id))!
+  const delivery = out && updated.deliveryId ? await ctx.db.get(updated.deliveryId) : null
+  const withRider = delivery !== null && delivery.status === 'dispatched'
+  const newCode = withRider && newPhone && updated.recipientPhone !== undefined
+
+  state.replies.push(...notes, copy.orderChanged(updated, { rider: withRider, newCode }))
+  if (withRider) {
+    await queueMessage(ctx, { sellerId: seller._id, orderId: order._id, to: delivery.riderPhone, text: copy.riderOrderChanged(seller.businessName, updated), via: 'sms' })
+    // The new receiver needs the code; the old one stops working.
+    if (newCode) await ctx.scheduler.runAfter(0, internal.deliveries.resendPin, { deliveryId: delivery._id })
   }
 }
 

@@ -288,7 +288,7 @@ const extraction = v.object({
   unmatched: v.array(v.string()),
   reply: v.union(v.null(), v.string()),
   needs_business: v.union(v.null(), v.boolean()),
-  about_paid_order: v.union(v.null(), v.boolean()),
+  paid_order_request: v.union(v.null(), v.literal('where'), v.literal('change_delivery'), v.literal('cancel'), v.literal('other')),
   confidence: v.number(),
 })
 

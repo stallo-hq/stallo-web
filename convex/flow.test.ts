@@ -18,7 +18,7 @@ const CUSTOMER = '+233201112222'
 const RIDER = '+233271234567'
 
 function answer(partial: Partial<Extraction>): Extraction {
-  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, about_paid_order: null, confidence: 0.95, ...partial }
+  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, paid_order_request: null, confidence: 0.95, ...partial }
 }
 
 let messageCounter = 0
@@ -391,41 +391,128 @@ async function paidOrder(t: T, productId: Id<'products'>, extra: { recipientName
 }
 
 describe('messages about a paid order', () => {
+  const RIDER_PHONE = '+233271234567'
   async function ordersOf(t: T) {
     return t.run((ctx) => ctx.db.query('orders').collect())
   }
+  async function attention(t: T) {
+    return t.run((ctx) => ctx.db.query('attentionItems').collect())
+  }
+  async function customerReplies(sent: () => Promise<{ recipient: string; text?: string }[]>) {
+    return (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text ?? '')
+  }
 
-  it('passes a change to a paid order to the seller instead of starting a new order', async () => {
+  it('tells the customer where their order is without bothering the seller', async () => {
     const { t, productId, answers, sent, calls } = await world()
-    const orderId = await paidOrder(t, productId)
-    answers.push(answer({ intent: 'order', about_paid_order: true }))
-    await whatsappWebhook(t, 'Okay but i want it delivered to someone else')
+    await paidOrder(t, productId)
+    answers.push(answer({ intent: 'question', paid_order_request: 'where' }))
+    await whatsappWebhook(t, 'Me nneɛma no aduru he?')
     await settle(t)
     const prompt = JSON.stringify(calls.filter((c) => c.url.includes('anthropic')).map((c) => c.body))
-    expect(prompt).toContain('Order already paid (only the business can change it): #1001: 2 × Jollof with chicken, paid, being prepared')
-    const replies = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text)
-    expect(replies.at(-1)).toContain('passed your message about order #1001')
-    expect(replies.some((r) => r?.includes('What would you like to order'))).toBe(false)
-    expect((await ordersOf(t)).map((o) => o._id)).toEqual([orderId])
-    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
-    expect(items.find((i) => i.orderId === orderId)?.summary).toContain('wrote about paid order #1001')
+    expect(prompt).toContain('Order already paid, not yet delivered: #1001: 2 × Jollof with chicken, paid, being prepared')
+    expect((await customerReplies(sent)).at(-1)).toContain('Order #1001 is paid and Ama’s Kitchen is getting it ready')
+    expect(await attention(t)).toHaveLength(0)
   })
 
-  it('sends a cancel request for a paid order to the seller', async () => {
+  it('asks for the new details instead of starting a new order', async () => {
     const { t, productId, answers, sent } = await world()
     const orderId = await paidOrder(t, productId)
-    answers.push(answer({ intent: 'cancel' }))
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery' }))
+    await whatsappWebhook(t, 'Okay but i want it delivered to someone else')
+    await settle(t)
+    const replies = await customerReplies(sent)
+    expect(replies.at(-1)).toContain('Send the new address, or the name and phone number')
+    expect(replies.some((r) => r.includes('What would you like to order'))).toBe(false)
+    expect((await ordersOf(t)).map((o) => o._id)).toEqual([orderId])
+  })
+
+  it('changes the receiver and address before dispatch by itself', async () => {
+    const { t, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId)
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Ama', recipient_phone: '024 123 4567', address: 'Adenta' }))
+    await whatsappWebhook(t, 'Send it to my sister Ama, 024 123 4567 at Adenta instead')
+    await settle(t)
+    const order = (await t.run((ctx) => ctx.db.get(orderId)))!
+    expect(order).toMatchObject({ status: 'paid', address: 'Adenta', recipientName: 'Ama', recipientPhone: '+233241234567' })
+    expect(order.timeline.at(-1)?.note).toContain('Customer changed the delivery')
+    expect((await customerReplies(sent)).at(-1)).toBe('Done. Order #1001 will now go to Ama (024 123 4567) at Adenta.')
+    expect(await attention(t)).toHaveLength(0)
+  })
+
+  it('updates the rider and sends the new receiver a new code once the order is out, then hands further changes to the seller', async () => {
+    const { t, ama, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId)
+    await ama.action(api.deliveries.dispatch, { orderId, riderName: 'Yaw', riderPhone: '0271234567' })
+    await settle(t)
+
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Kofi', recipient_phone: '0551234567', address: 'Kasoa' }))
+    await whatsappWebhook(t, 'Change am go Kasoa, give am my brother Kofi 0551234567')
+    await settle(t)
+    const messages = await sent()
+    expect(messages.find((m) => m.recipient === RIDER_PHONE && m.text?.startsWith('Change for order #1001'))?.text).toContain('Address: Kasoa')
+    expect(messages.some((m) => m.recipient === '+233551234567' && m.text?.includes('Your delivery code is'))).toBe(true)
+    expect((await customerReplies(sent)).some((r) => r.includes('I have told the rider') && r.includes('new delivery code'))).toBe(true)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))?.changesWhileOut).toBe(1)
+
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', address: 'Tema' }))
+    await whatsappWebhook(t, 'Sorry make am Tema')
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))?.address).toBe('Kasoa')
+    expect((await customerReplies(sent)).at(-1)).toContain('already with the rider and was changed once')
+    expect((await attention(t)).some((i) => i.summary.includes('again while it') && i.orderId === orderId)).toBe(true)
+  })
+
+  it('leaves an address outside the delivery areas to the seller', async () => {
+    const { t, sellerId, productId, answers, sent } = await world()
+    await t.run((ctx) => ctx.db.patch(sellerId, { deliveryAreas: 'Accra and Tema' }))
+    const orderId = await paidOrder(t, productId)
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', address: 'Kumasi', outside_delivery_area: true }))
+    await whatsappWebhook(t, 'Deliver it to Kumasi instead')
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))?.address).toBe('Madina')
+    expect((await customerReplies(sent)).at(-1)).toContain('I haven’t changed order #1001 yet')
+    expect((await attention(t)).some((i) => i.summary.includes('outside your delivery areas'))).toBe(true)
+  })
+
+  it('saves a map pin shared after paying on the order', async () => {
+    const { t, productId, sent } = await world()
+    const orderId = await paidOrder(t, productId)
+    await evolutionWebhook(
+      t,
+      upsert(INSTANCE, {
+        key: { remoteJid: `${CUSTOMER_WA}@s.whatsapp.net`, fromMe: false, id: 'LOC1' },
+        pushName: 'Kofi',
+        messageType: 'locationMessage',
+        message: { locationMessage: { degreesLatitude: 5.67, degreesLongitude: -0.17, name: 'Adenta' } },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+      }),
+    )
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))?.location).toEqual({ lat: 5.67, lng: -0.17 })
+    expect((await customerReplies(sent)).at(-1)).toContain('Done. Order #1001 will now go')
+  })
+
+  it('sends cancel requests and complaints about a paid order to the seller', async () => {
+    const { t, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId)
+    answers.push(answer({ intent: 'cancel' }), answer({ intent: 'other', paid_order_request: 'other' }))
     await whatsappWebhook(t, 'I no want am again')
     await settle(t)
+    await whatsappWebhook(t, 'You brought the wrong one')
+    await settle(t)
     expect((await t.run((ctx) => ctx.db.get(orderId)))?.status).toBe('paid')
-    const replies = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text)
-    expect(replies.at(-1)).toContain('passed your message about order #1001')
+    const replies = await customerReplies(sent)
+    expect(replies.filter((r) => r.includes('passed your message about order #1001'))).toHaveLength(2)
+    // One item for the order, with both messages; the newest on top.
+    const items = (await attention(t)).filter((i) => i.orderId === orderId)
+    expect(items).toHaveLength(1)
+    expect(items[0].summary).toMatch(/You brought the wrong one.*Earlier:.*I no want am again/)
   })
 
   it('still takes a new order from a customer with a paid one', async () => {
     const { t, productId, answers } = await world()
     await paidOrder(t, productId)
-    answers.push(answer({ intent: 'order', items: [{ product_id: productId, quantity: 1 }], about_paid_order: false }))
+    answers.push(answer({ intent: 'order', items: [{ product_id: productId, quantity: 1 }] }))
     await whatsappWebhook(t, 'Add another jollof for tomorrow')
     await settle(t)
     expect(await ordersOf(t)).toHaveLength(2)

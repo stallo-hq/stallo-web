@@ -16,6 +16,8 @@ export async function raiseAttention(
     orderId?: Id<'orders'>
     inboundMessageId?: Id<'inboundMessages'>
     notify?: boolean
+    /** A customer's words: put them on top of an open item instead of dropping them (no second text). */
+    addToOpen?: boolean
   },
 ): Promise<void> {
   if (item.orderId !== undefined) {
@@ -23,7 +25,13 @@ export async function raiseAttention(
       .query('attentionItems')
       .withIndex('by_order', (q) => q.eq('orderId', item.orderId))
       .take(50)
-    if (open.some((a) => !a.resolved && a.type === item.type)) return
+    const existing = open.find((a) => !a.resolved && a.type === item.type)
+    if (existing) {
+      if (item.addToOpen) {
+        await ctx.db.patch(existing._id, { summary: `${item.summary} Earlier: ${existing.summary}`.slice(0, 500), createdAt: Date.now() })
+      }
+      return
+    }
   }
   await ctx.db.insert('attentionItems', {
     sellerId: item.sellerId,
