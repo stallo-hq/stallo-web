@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx } from './_generated/server'
 import { mapsUrl } from './lib/address'
 import { formatCedis } from './lib/money'
-import { toE164Ghana } from './lib/phone'
+import { formatGhanaPhone, toE164Ghana } from './lib/phone'
 import { assertOwned, requireSeller } from './model/auth'
 import { copy } from './model/copy'
 import { randomDigits, randomToken, sha256 } from './model/crypto'
@@ -21,14 +21,16 @@ async function sendDeliveryCode(
   ctx: MutationCtx,
   { seller, order, customer, riderName, pin }: { seller: Doc<'sellers'>; order: Doc<'orders'>; customer: Doc<'customers'>; riderName: string; pin: string },
 ) {
+  const texted = Boolean(order.recipientPhone && order.recipientPhone !== customer.phone)
+  const receiverName = order.recipientName ?? (texted ? formatGhanaPhone(order.recipientPhone!) : null)
   await queueMessage(ctx, {
     sellerId: seller._id,
     to: customer.phone,
     orderId: order._id,
-    text: copy.deliveryPin(seller.businessName, order, riderName, pin),
+    text: copy.deliveryPin(seller.businessName, order, riderName, pin, receiverName ? { name: receiverName, texted } : null),
     smsFallback: true,
   })
-  if (order.recipientPhone && order.recipientPhone !== customer.phone) {
+  if (texted && order.recipientPhone) {
     await queueMessage(ctx, {
       sellerId: seller._id,
       orderId: order._id,

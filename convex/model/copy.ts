@@ -183,12 +183,22 @@ export const copy = {
   },
 
   /** A paid order's address or receiver was changed. */
-  orderChanged(order: Order, { rider, newCode }: { rider: boolean; newCode: boolean }) {
+  orderChanged(order: Order, { rider, newCode }: { rider: boolean; newCode: 'receiver' | 'buyer' | null }) {
     const receiver = receiverLabel(order)
-    const to = [receiver ? `to ${receiver}` : null, order.address ? `at ${order.address}` : null].filter(Boolean).join(' ')
+    const to = receiver ? `to ${receiver}${order.address ? ` at ${order.address}` : ''}` : `to ${order.address ?? 'the new address'}`
     const riderLine = rider ? ' I have told the rider.' : ''
-    const code = newCode ? ` ${order.recipientName ?? 'The receiver'} will get a new delivery code by SMS, and the old code no longer works.` : ''
+    const code =
+      newCode === 'receiver'
+        ? ` ${order.recipientName ?? 'The receiver'} will get a new delivery code by SMS, and the old code no longer works.`
+        : newCode === 'buyer'
+          ? ' Your new delivery code follows, and the old code no longer works.'
+          : ''
     return `Done. Order ${orderLabel(order)} will now go ${to}.${riderLine}${code}`
+  },
+
+  /** "Thank you" and the like while a paid order is on its way. */
+  paidOrderThanks(order: Pick<Doc<'orders'>, 'number' | '_id'>) {
+    return `You're welcome. We'll keep you posted on order ${orderLabel(order)}.`
   },
 
   /** The order is already out and was changed once: anything more goes through the seller. */
@@ -206,9 +216,20 @@ export const copy = {
 
   // Delivery
 
-  deliveryPin(business: string, order: Order, riderName: string, pin: string) {
+  /**
+   * To the buyer. When someone else receives the order, the buyer still gets the
+   * code (the receiver may have no number, or the SMS may not arrive).
+   */
+  deliveryPin(business: string, order: Order, riderName: string, pin: string, receiver: { name: string; texted: boolean } | null = null) {
     const cash = cashLine(order)
-    return `Your order ${orderLabel(order)} from ${business} is on the way with ${riderName}.${cash ? ` ${cash}` : ''}\n\nYour delivery code is ${pin}. Give it to the rider only when you have your order.`
+    const cashText = cash ? ` ${cash}` : ''
+    if (receiver) {
+      const code = receiver.texted
+        ? `${receiver.name} has the delivery code by SMS. If it didn't arrive, the code is ${pin}.`
+        : `The delivery code is ${pin}. Share it with ${receiver.name}.`
+      return `Your order ${orderLabel(order)} from ${business} is on the way to ${receiver.name} with ${riderName}.${cashText}\n\n${code} It goes to the rider only once ${receiver.name} has the order.`
+    }
+    return `Your order ${orderLabel(order)} from ${business} is on the way with ${riderName}.${cashText}\n\nYour delivery code is ${pin}. Give it to the rider only when you have your order.`
   },
 
   /** SMS to the person receiving an order someone else placed. */
