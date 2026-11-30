@@ -11,6 +11,7 @@ import { calculateFee, cashAllowed, sellerFeeConfig } from './fees'
 import { onlineAmount, startFulfilment } from './fulfilment'
 import { inProgressOrder, nextOrderNumber, orderLabel, subtotalOf, transition } from './orders'
 import { queueInOrder, queueMessage } from './outbound'
+import { buyerName, otherReceiver, textReceiver } from './receiver'
 
 /**
  * What happens when a customer writes to a seller. The assistant only says what
@@ -516,6 +517,13 @@ async function changePaidOrder(
   const newCode = withRider && newPhone && updated.recipientPhone !== undefined
 
   state.replies.push(...notes, copy.orderChanged(updated, { rider: withRider, newCode }))
+  // The old receiver was told it was coming; the new one is told now (or gets the code below).
+  if (newPhone) {
+    const before = otherReceiver(order, customer)
+    const after = otherReceiver(updated, customer)
+    if (before && before !== after) await textReceiver(ctx, order, before, copy.receiverNoLonger(seller.businessName, order, buyerName(customer)))
+    if (after && !withRider) await textReceiver(ctx, updated, after, copy.receiverExpecting(seller.businessName, updated, buyerName(customer)))
+  }
   if (withRider) {
     await queueMessage(ctx, { sellerId: seller._id, orderId: order._id, to: delivery.riderPhone, text: copy.riderOrderChanged(seller.businessName, updated), via: 'sms' })
     // The new receiver needs the code; the old one stops working.

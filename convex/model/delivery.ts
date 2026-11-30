@@ -8,6 +8,7 @@ import { sha256 } from './crypto'
 import { formatCedis } from '../lib/money'
 import { orderLabel, transition } from './orders'
 import { queueMessage } from './outbound'
+import { buyerName, otherReceiver, textReceiver } from './receiver'
 
 export const PIN_LENGTH = 4
 export const MAX_PIN_ATTEMPTS = 5
@@ -99,6 +100,8 @@ export async function markDeliveryFailed(ctx: MutationCtx, delivery: Doc<'delive
     text: copy.deliveryFailed(seller.businessName, order),
     smsFallback: true,
   })
+  const receiver = otherReceiver(order, customer)
+  if (receiver) await textReceiver(ctx, order, receiver, copy.receiverDeliveryFailed(seller.businessName, order, buyerName(customer)))
 }
 
 /** Puts an order's items back into stock (cancelled after payment, or returned). */

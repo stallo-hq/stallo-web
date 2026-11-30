@@ -672,6 +672,59 @@ describe('ordering for someone else', () => {
     expect(items.some((i) => i.type === 'message_failed' && i.orderId === orderId)).toBe(true)
   })
 
+  it('keeps the receiver and the buyer informed from payment to delivery', async () => {
+    const { t, ama, productId, answers, order, sent } = await world()
+    const AKOS = '+233245551234'
+    answers.push(answer({ items: [{ product_id: productId, quantity: 1 }], address: 'Adenta', recipient_name: 'Akos', recipient_phone: '024 555 1234' }))
+    await whatsappWebhook(t, 'One jollof for my sister Akos, 024 555 1234, Adenta')
+    await settle(t)
+    answers.push(answer({ intent: 'confirm' }))
+    await whatsappWebhook(t, 'Yes')
+    await settle(t)
+    const payment = await t.run(async (ctx) => (await ctx.db.query('payments').first())!)
+    await paystackWebhook(t, 'charge.success', { reference: payment.reference })
+    await settle(t)
+
+    // Paid: Akos learns an order is coming, before any rider is involved.
+    const toAkos = () => sent().then((all) => all.filter((m) => m.recipient === AKOS).map((m) => m.text ?? ''))
+    expect((await toAkos())[0]).toBe("Hello Akos. Kofi has ordered from Ama’s Kitchen for you (order #1001). You'll get a delivery code by SMS when it's on the way.")
+
+    // Dispatched and delivered: the buyer is told it reached Akos.
+    const o = await order()
+    await ama.action(api.deliveries.dispatch, { orderId: o._id, riderName: 'Yaw', riderPhone: '027 123 4567' })
+    await settle(t)
+    const pin = /delivery code is (\d{4})/.exec((await toAkos()).find((m) => m.includes('delivery code is'))!)![1]
+    const token = /\/r\/([0-9a-f]{64})/.exec((await sent()).find((m) => m.recipient === RIDER)!.text!)![1]
+    await t.mutation(api.deliveries.riderConfirm, { token, pin })
+    await settle(t)
+    const buyer = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text ?? '')
+    expect(buyer.at(-1)).toBe('Your order #1001 from Ama’s Kitchen has been delivered to Akos (024 555 1234). Thank you for buying from us.')
+  })
+
+  it('tells the old receiver when the buyer sends the order to someone else', async () => {
+    const { t, productId, answers, sent } = await world()
+    await paidOrder(t, productId, { recipientName: 'Akos', recipientPhone: '+233245551234' })
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi', recipient_phone: '0201234567' }))
+    await whatsappWebhook(t, 'Give it to Esi 0201234567 instead')
+    await settle(t)
+    const messages = await sent()
+    expect(messages.find((m) => m.recipient === '+233245551234')?.text).toContain('is no longer coming to you')
+    expect(messages.find((m) => m.recipient === '+233201234567')?.text).toContain('Hello Esi.')
+  })
+
+  it('tells the receiver when delivery fails or the seller cancels', async () => {
+    const { t, ama, productId, sent } = await world()
+    const orderId = await paidOrder(t, productId, { recipientName: 'Akos', recipientPhone: '+233245551234' })
+    await ama.action(api.deliveries.dispatch, { orderId, riderName: 'Yaw', riderPhone: '0271234567' })
+    await settle(t)
+    await ama.mutation(api.deliveries.markFailed, { orderId, reason: 'Not answering' })
+    await settle(t)
+    const toAkos = (await sent()).filter((m) => m.recipient === '+233245551234').map((m) => m.text ?? '')
+    expect(toAkos.at(-1)).toContain("We couldn't deliver order #1001 from Ama’s Kitchen to you today")
+    const toBuyer = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text ?? '')
+    expect(toBuyer.at(-1)).toContain('delivery of order #1001 to Akos (024 555 1234) today')
+  })
+
   it('asks again when the receiver’s number is not a Ghana mobile number', async () => {
     const { t, productId, answers, order, sent } = await world()
     answers.push(answer({ items: [{ product_id: productId, quantity: 1 }], address: 'Legon', recipient_name: 'Akos', recipient_phone: '12345' }))

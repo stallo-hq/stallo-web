@@ -20,6 +20,7 @@ import { adjustFeeBalance, onlineAmount, startFulfilment } from './model/fulfilm
 import { plannedCharge } from './model/fees'
 import { orderLabel, setPaymentStatus, transition } from './model/orders'
 import { queueMessage } from './model/outbound'
+import { otherReceiver, textReceiver } from './model/receiver'
 
 // ---------------------------------------------------------------------------
 // Payment links
@@ -356,6 +357,9 @@ export const finishCancel = internalMutation({
         text: copy.cancelledBySeller(seller.businessName, cancelled, refunded),
         smsFallback: true,
       })
+      // They were told it was coming once it was paid.
+      const receiver = wasPaid ? otherReceiver(order, customer) : null
+      if (receiver) await textReceiver(ctx, order, receiver, copy.receiverCancelled(seller.businessName, order))
     }
     return null
   },
