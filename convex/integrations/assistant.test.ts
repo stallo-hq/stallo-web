@@ -80,6 +80,14 @@ describe('sanitize (the model never decides beyond what the seller sells)', () =
     expect(sanitize(answer({ items: [] }), ids).items).toEqual([])
   })
 
+  it('writes names typed in lower or upper case properly', () => {
+    const out = sanitize(answer({ recipient_name: 'esi', customer_name: 'KWESI MENSAH' }), ids)
+    expect(out.recipient_name).toBe('Esi')
+    expect(out.customer_name).toBe('Kwesi Mensah')
+    expect(sanitize(answer({ recipient_name: 'McAddo' }), ids).recipient_name).toBe('McAddo')
+    expect(sanitize(answer({ recipient_name: "maame-tee o'neil" }), ids).recipient_name).toBe("Maame-Tee O'Neil")
+  })
+
   it('turns exclamation marks in replies into full stops', () => {
     expect(sanitize(answer({ intent: 'greeting', reply: 'Hello!! How can I help you today!' }), ids).reply).toBe('Hello. How can I help you today.')
   })
