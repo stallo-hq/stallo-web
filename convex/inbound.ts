@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { internalAction, internalMutation, internalQuery, type QueryCtx } from './_generated/server'
 import { confidenceThreshold, extract, type AssistantInput } from './integrations/assistant'
 import { matchPicture, visionConfigured, type CatalogueItem, type Picture, type PictureMatch } from './integrations/vision'
-import { describeMessage, downloadMedia, messageText, type InboundWhatsAppMessage } from './integrations/evolution'
+import { describeMessage, downloadMedia, findChatId, messageText, type InboundWhatsAppMessage } from './integrations/evolution'
 import { formatCedis } from './lib/money'
 import { toE164 } from './lib/phone'
 import { raiseAttention } from './model/attention'
@@ -425,11 +425,45 @@ export const applyRiderPin = internalMutation({
   },
 })
 
+/** A message from a chat whose hidden "@lid" id the webhook left out: where to look it up. */
+export const hiddenChatId = internalQuery({
+  args: { id: v.id('inboundMessages') },
+  returns: v.union(v.null(), v.object({ instance: v.string(), messageId: v.string() })),
+  handler: async (ctx, { id }) => {
+    const message = await ctx.db.get(id)
+    const raw = message?.raw as InboundWhatsAppMessage | undefined
+    if (!message?.instance || !raw?.chatIdHidden || raw.jid.endsWith('@lid')) return null
+    return { instance: message.instance, messageId: raw.id }
+  },
+})
+
+/** Stores the chat's real id, so replies and read receipts reach it. */
+export const setChatId = internalMutation({
+  args: { id: v.id('inboundMessages'), jid: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, jid }) => {
+    const message = await ctx.db.get(id)
+    if (!message) return null
+    await ctx.db.patch(id, { raw: { ...(message.raw as InboundWhatsAppMessage), jid } })
+    return null
+  },
+})
+
 export const processMessage = internalAction({
   args: { id: v.id('inboundMessages') },
   returns: v.null(),
   handler: async (ctx, { id }) => {
     if (!(await ctx.runMutation(internal.inbound.begin, { id }))) return null
+    // Chats on a hidden "@lid" id only receive replies sent to that id.
+    const hidden = await ctx.runQuery(internal.inbound.hiddenChatId, { id })
+    if (hidden) {
+      try {
+        const jid = await findChatId(hidden.instance, hidden.messageId)
+        if (jid) await ctx.runMutation(internal.inbound.setChatId, { id, jid })
+      } catch (error) {
+        console.warn('Chat id lookup failed:', error instanceof Error ? error.message : error)
+      }
+    }
     try {
       const c = await ctx.runQuery(internal.inbound.context, { id })
       switch (c.kind) {

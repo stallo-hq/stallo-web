@@ -156,6 +156,20 @@ export async function markRead(instance: string, message: { jid: string; id: str
   })
 }
 
+/**
+ * The chat id Evolution stored for a message, when it's a hidden "@lid" id (the webhook
+ * sends the phone number instead). Null if the message isn't found or the chat has none.
+ */
+export async function findChatId(instance: string, messageId: string): Promise<string | null> {
+  const result = await call<{ messages?: { records?: { key?: { remoteJid?: string } }[] } }>(
+    'POST',
+    `/chat/findMessages/${enc(instance)}`,
+    { where: { key: { id: messageId } } },
+  )
+  const jid = result.messages?.records?.[0]?.key?.remoteJid
+  return jid?.endsWith('@lid') ? jid : null
+}
+
 /** Biggest customer picture we copy. */
 const MAX_MEDIA_BYTES = 5 * 1024 * 1024
 
@@ -225,6 +239,8 @@ export type InboundWhatsAppMessage = {
   id: string
   from: string
   jid: string
+  /** The chat uses a hidden "@lid" id that the webhook left out; `jid` is the phone id until it's looked up. */
+  chatIdHidden?: boolean
   timestamp?: number
   type: string
   text?: { body: string }
@@ -263,11 +279,18 @@ export function phoneFromJid(jid: string | undefined): string | null {
 }
 
 function normalise(data: Record<string, unknown>): { message: InboundWhatsAppMessage; fromMe: boolean; profileName?: string } | null {
-  const key = (data.key ?? {}) as { id?: string; remoteJid?: string; remoteJidAlt?: string; fromMe?: boolean }
-  // WhatsApp is moving chats to hidden "@lid" ids. The phone number comes from remoteJidAlt,
-  // but replies, read receipts and media must use the chat id the customer wrote from.
-  const jid = key.remoteJid
-  const from = phoneFromJid(jid?.endsWith('@lid') && key.remoteJidAlt ? key.remoteJidAlt : jid)
+  const key = (data.key ?? {}) as { id?: string; remoteJid?: string; remoteJidAlt?: string; fromMe?: boolean; addressingMode?: string }
+  // WhatsApp is moving chats to hidden "@lid" ids. Replies, read receipts and media must use the
+  // chat's "@lid" id; the phone number is kept for everything else. Evolution may put either one
+  // in remoteJid and the other in remoteJidAlt, so take each from wherever it is.
+  const ids = [key.remoteJid, key.remoteJidAlt]
+  const lid = ids.find((id) => id?.endsWith('@lid'))
+  const phoneJid = ids.find((id) => id?.endsWith('@s.whatsapp.net'))
+  const jid = lid ?? key.remoteJid
+  const from = phoneFromJid(phoneJid ?? jid)
+  // Evolution's webhook overwrites a hidden id with the phone number, but keeps addressingMode:
+  // the real chat id is then looked up in Evolution's store (`findChatId`) before replying.
+  const chatIdHidden = key.addressingMode === 'lid' && !lid
   const messageType = typeof data.messageType === 'string' ? data.messageType : ''
   if (!key.id || !jid || !from || !messageType || IGNORED_TYPES.has(messageType)) return null
   const m = (data.message ?? {}) as Record<string, Record<string, unknown> | string | undefined>
@@ -275,6 +298,7 @@ function normalise(data: Record<string, unknown>): { message: InboundWhatsAppMes
     id: key.id,
     from,
     jid,
+    ...(chatIdHidden ? { chatIdHidden: true } : {}),
     timestamp: typeof data.messageTimestamp === 'number' ? data.messageTimestamp : undefined,
   }
   const fromMe = key.fromMe === true
