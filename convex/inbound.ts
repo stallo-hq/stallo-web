@@ -21,7 +21,7 @@ import {
 import { rankProducts } from './matching'
 import { checkPin, isPinShaped } from './model/delivery'
 import { SHORTLIST_SIZE, shortlist } from './model/matching'
-import { describeInProgress, inProgressOrder } from './model/orders'
+import { describeInProgress, latestPaidOrder } from './model/orders'
 import { queueMessage } from './model/outbound'
 
 /**
@@ -242,7 +242,8 @@ export const context = internalQuery({
       .query('products')
       .withIndex('by_seller', (q) => q.eq('sellerId', seller._id))
       .take(500)
-    const paid = customer ? await inProgressOrder(ctx, seller._id, customer._id) : null
+    const latest = customer ? await latestPaidOrder(ctx, seller._id, customer._id) : null
+    const paid = latest?.justDelivered ?? latest?.open ?? null
 
     return {
       kind: 'text',

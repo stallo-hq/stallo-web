@@ -9,7 +9,7 @@ import { raiseAttention } from './attention'
 import { copy, receiverLabel } from './copy'
 import { calculateFee, cashAllowed, sellerFeeConfig } from './fees'
 import { onlineAmount, startFulfilment } from './fulfilment'
-import { inProgressOrder, nextOrderNumber, orderLabel, subtotalOf, transition } from './orders'
+import { deliveredAt, inProgressOrder, latestPaidOrder, nextOrderNumber, orderLabel, subtotalOf, transition } from './orders'
 import { queueInOrder, queueMessage } from './outbound'
 import { buyerName, otherReceiver, textReceiver } from './receiver'
 
@@ -206,9 +206,12 @@ export async function handleCustomerMessage(
     await handlePicture(ctx, state, inbound, input)
   } else if (input.kind === 'location') {
     await ctx.db.patch(customer._id, { lastAddress: input.address })
-    const paid = state.order ? null : await inProgressOrder(ctx, seller._id, customer._id)
+    const latest = state.order ? null : await latestPaidOrder(ctx, seller._id, customer._id)
+    const paid = latest?.open ?? null
     if (state.order && state.order.status !== 'awaiting_payment') {
       await updateBasket(ctx, state, { items: null, address: input.address, location: input.location, unmatched: [] })
+    } else if (latest?.justDelivered) {
+      state.replies.push(copy.alreadyDelivered(latest.justDelivered, deliveredAt(latest.justDelivered) ?? Date.now(), paid))
     } else if (paid) {
       // A map pin after paying is where the order should go.
       await changePaidOrder(ctx, state, inbound, paid, input.text, { address: input.address, location: input.location })
@@ -339,7 +342,18 @@ async function handleText(
   const wantsNoNewItems = extraction.items === null || extraction.items.length === 0
   const request = extraction.paid_order_request ?? (extraction.intent === 'cancel' ? 'cancel' : null)
   if (state.order === null && wantsNoNewItems && request) {
-    const paid = await inProgressOrder(ctx, seller._id, customer._id)
+    const { open: paid, justDelivered } = await latestPaidOrder(ctx, seller._id, customer._id)
+    // The latest order was delivered already: say so, rather than quietly acting on an older one
+    // (unless the customer names the older one, as the reply tells them to).
+    const namesOpen = paid?.number !== undefined && new RegExp(`(^|[^0-9])${paid.number}([^0-9]|$)`).test(input.text)
+    if (justDelivered && !namesOpen) {
+      if (request === 'where' || request === 'change_delivery') {
+        state.replies.push(copy.alreadyDelivered(justDelivered, deliveredAt(justDelivered) ?? Date.now(), paid))
+      } else {
+        await passToSeller(ctx, state, inbound, justDelivered, input.text)
+      }
+      return
+    }
     if (paid) {
       if (request === 'where') {
         const delivery = paid.deliveryId ? await ctx.db.get(paid.deliveryId) : null
