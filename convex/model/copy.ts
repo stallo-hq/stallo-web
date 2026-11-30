@@ -218,11 +218,32 @@ export const copy = {
   },
 
   delivered(business: string, order: Order) {
-    return `Your order ${orderLabel(order)} from ${business} has been delivered. Thank you for buying from us.`
+    const receiver = receiverLabel(order)
+    return `Your order ${orderLabel(order)} from ${business} has been delivered${receiver ? ` to ${receiver}` : ''}. Thank you for buying from us.`
   },
 
   deliveryFailed(business: string, order: Order) {
-    return `We couldn't complete delivery of order ${orderLabel(order)} today. ${business} will contact you to arrange it.`
+    const receiver = receiverLabel(order)
+    return `We couldn't complete delivery of order ${orderLabel(order)}${receiver ? ` to ${receiver}` : ''} today. ${business} will contact you to arrange it.`
+  },
+
+  // Receiver of an order placed for them (SMS)
+
+  receiverExpecting(business: string, order: Order, buyer: string) {
+    const hello = order.recipientName ? `Hello ${order.recipientName}. ` : ''
+    return `${hello}${buyer} has ordered from ${business} for you (order ${orderLabel(order)}). You'll get a delivery code by SMS when it's on the way.`
+  },
+
+  receiverNoLonger(business: string, order: Order, buyer: string) {
+    return `Order ${orderLabel(order)} from ${business} is no longer coming to you: ${buyer} changed who receives it. Any delivery code you got for it no longer works.`
+  },
+
+  receiverDeliveryFailed(business: string, order: Order, buyer: string) {
+    return `We couldn't deliver order ${orderLabel(order)} from ${business} to you today. ${business} will arrange it with ${buyer}.`
+  },
+
+  receiverCancelled(business: string, order: Order) {
+    return `Order ${orderLabel(order)} from ${business} that was coming to you has been cancelled. Any delivery code you got for it no longer works.`
   },
 
   cancelledBySeller(business: string, order: Order, refunded: boolean) {

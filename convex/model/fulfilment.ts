@@ -6,6 +6,7 @@ import { raiseAttention } from './attention'
 import { copy } from './copy'
 import { itemsSummary, orderLabel } from './orders'
 import { queueMessage } from './outbound'
+import { buyerName, otherReceiver, textReceiver } from './receiver'
 
 /** What the customer pays online: everything, or only the delivery fee for cash orders. */
 export function onlineAmount(order: Pick<Doc<'orders'>, 'paymentMethod' | 'totalPesewas' | 'deliveryFeePesewas'>): number {
@@ -43,6 +44,8 @@ export async function startFulfilment(ctx: MutationCtx, order: Doc<'orders'>, se
   const cash = order.paymentMethod === 'cash'
   const text = cash && onlineAmount(order) === 0 ? copy.cashConfirmed(order, seller.businessName) : copy.paid(order, seller.businessName)
   await queueMessage(ctx, { sellerId: seller._id, to: customer.phone, orderId: order._id, text })
+  const receiver = otherReceiver(order, customer)
+  if (receiver) await textReceiver(ctx, order, receiver, copy.receiverExpecting(seller.businessName, order, buyerName(customer)))
   await textSeller(
     ctx,
     seller,
