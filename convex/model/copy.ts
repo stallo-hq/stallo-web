@@ -350,7 +350,10 @@ export const copy = {
     return `Stallo, ${business} today: ${stats.orders} orders, ${stats.paid} paid, ${stats.toDeliver} to deliver, ${stats.attention} need attention.`
   },
 
-  sellerWhatsAppDisconnected(business: string) {
+  sellerWhatsAppDisconnected(business: string, loggedOut = false) {
+    if (loggedOut) {
+      return `Stallo: WhatsApp logged Stallo out of ${business}. This happens after an account change, like connecting the number to Facebook. Open Settings > WhatsApp to link it again.`
+    }
     return `Stallo: WhatsApp for ${business} was unlinked, so Stallo can't read or reply to orders. Open Settings > WhatsApp to link it again.`
   },
 }

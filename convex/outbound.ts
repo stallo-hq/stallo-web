@@ -12,7 +12,8 @@ import { raiseAttention } from './model/attention'
  *  1. Inbound only: WhatsApp only to someone who wrote to this seller in the last
  *     24 hours. Otherwise SMS (if the message must arrive) or Needs attention.
  *  2. Hourly limit per seller: 25 while the link is under 7 days old, then 60.
- *     Extra messages wait their turn; nothing is burst or dropped.
+ *     Extra messages wait their turn; nothing is burst or dropped. New links
+ *     also keep a few seconds between messages (`NEW_LINK_GAP_MS`).
  *  3. One chat at a time, in order.
  *  4. Seen, then a short "typing…", then the text. Timed with the scheduler;
  *     the typing pause itself is held by Evolution (sendText `delay`).
@@ -26,6 +27,11 @@ const HOUR_MS = 60 * 60 * 1000
 /** A send that hasn't finished in this long is assumed lost and may be retried. */
 const IN_FLIGHT_MS = 2 * 60 * 1000
 const CHAT_ORDER_WAIT_MS = 2000
+/**
+ * A newly linked number (under 7 days) sends at most one WhatsApp message every few
+ * seconds across all its chats, so a rush of customers never looks like a burst.
+ */
+export const NEW_LINK_GAP_MS = 5000
 const MAX_ATTEMPTS = 5
 
 export function hourlyLimit(connectedAt: number, now = Date.now()): number {
@@ -140,6 +146,15 @@ export const claim = internalMutation({
       await ctx.db.patch(id, { notBefore })
       await ctx.scheduler.runAfter(notBefore - now, internal.outbound.send, { id })
       return null
+    }
+
+    // New links: a few seconds between messages, across all chats.
+    if (now - seller!.whatsappConnectedAt! < NEW_LINK_MS && recent.length > 0) {
+      const last = recent[recent.length - 1].sentAt!
+      if (now - last < NEW_LINK_GAP_MS) {
+        await ctx.scheduler.runAfter(last + NEW_LINK_GAP_MS - now, internal.outbound.send, { id })
+        return null
+      }
     }
 
     await ctx.db.patch(id, { sendingAt: now, sentAt: now, notBefore: undefined })

@@ -503,3 +503,122 @@ describe('linking WhatsApp by QR code', () => {
     await expect(as.action(api.whatsappConnect.start, {})).rejects.toThrow(/isn’t set up/)
   })
 })
+
+describe('link resilience', () => {
+  it('remembers that WhatsApp logged Stallo out and says why', async () => {
+    const t = setup()
+    vi.stubEnv('SMS_TEST_MODE', 'true')
+    fakes()
+    const { as } = await linkedSeller(t)
+    await webhook(t, { event: 'connection.update', instance: INSTANCE, data: { state: 'close', statusReason: 401 } })
+    await settle(t)
+    const session = await t.run(async (ctx) => (await ctx.db.query('whatsappSessions').first())!)
+    expect(session).toMatchObject({ state: 'close', closeReason: 401 })
+    expect(session.closedAt).toBeTypeOf('number')
+    expect(await as.query(api.whatsappConnect.status, {})).toMatchObject({ state: 'close', loggedOut: true })
+    const [alert] = await t.run((ctx) => ctx.db.query('outboundMessages').collect())
+    expect(alert.text).toMatch(/logged Stallo out.*Facebook.*Settings > WhatsApp/)
+    const [item] = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(item.summary).toMatch(/Facebook/)
+  })
+
+  it('keeps the plain message when a dropped link doesn’t come back', async () => {
+    const t = setup()
+    vi.stubEnv('SMS_TEST_MODE', 'true')
+    fakes({ [`${EVOLUTION}/instance/connectionState/`]: () => ({ instance: { state: 'close' } }) })
+    const { as } = await linkedSeller(t)
+    await webhook(t, { event: 'connection.update', instance: INSTANCE, data: { state: 'close', statusReason: 408 } })
+    await settle(t)
+    expect(await t.run(async (ctx) => (await ctx.db.query('whatsappSessions').first())!.closeReason)).toBe(408)
+    expect((await as.query(api.whatsappConnect.status, {})).loggedOut).toBe(false)
+    const [alert] = await t.run((ctx) => ctx.db.query('outboundMessages').collect())
+    expect(alert.text).toMatch(/was unlinked/)
+    expect(alert.text).not.toMatch(/Facebook/)
+  })
+
+  it('doesn’t answer template messages from Meta or other businesses', async () => {
+    const t = setup()
+    const calls = fakes()
+    await linkedSeller(t)
+    await webhook(t, {
+      event: 'messages.upsert',
+      instance: INSTANCE,
+      data: {
+        key: { remoteJid: '447974905090@s.whatsapp.net', fromMe: false, id: 'META1' },
+        pushName: 'Meta',
+        messageType: 'templateMessage',
+        message: { templateMessage: { hydratedTemplate: { hydratedContentText: 'Your number was connected to a Page' } } },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+      },
+    })
+    await settle(t)
+    expect(await t.run((ctx) => ctx.db.query('inboundMessages').collect())).toEqual([])
+    expect(await t.run((ctx) => ctx.db.query('attentionItems').collect())).toEqual([])
+    expect(calls.some((c) => c.url.includes('/message/sendText/'))).toBe(false)
+  })
+
+  it('answers a quick burst of messages with one reply', async () => {
+    const t = setup()
+    const calls = fakes()
+    await linkedSeller(t)
+    await webhook(t, textUpsert(INSTANCE, CUSTOMER_WA, 'Hello', 'B1'))
+    await vi.advanceTimersByTimeAsync(1000)
+    await webhook(t, textUpsert(INSTANCE, CUSTOMER_WA, 'Abeg', 'B2'))
+    await vi.advanceTimersByTimeAsync(1000)
+    await webhook(t, textUpsert(INSTANCE, CUSTOMER_WA, 'I want 2 waakye', 'B3'))
+    await settle(t)
+
+    const ai = calls.filter((c) => c.url.includes('api.anthropic.com'))
+    expect(ai).toHaveLength(1)
+    const sent = ai[0].body as { messages: { content: string }[] }
+    expect(sent.messages[0].content).toContain('Hello\nAbeg\nI want 2 waakye')
+    const inbound = await t.run((ctx) => ctx.db.query('inboundMessages').collect())
+    expect(inbound.map((m) => [m.whatsappMessageId, m.status, m.merged ?? false])).toEqual([
+      ['B1', 'done', true],
+      ['B2', 'done', true],
+      ['B3', 'done', false],
+    ])
+    expect(calls.filter((c) => c.url.includes('/message/sendText/')).length).toBeLessThanOrEqual(1)
+  })
+
+  it('answers messages a while apart separately', async () => {
+    const t = setup()
+    const calls = fakes()
+    await linkedSeller(t)
+    await webhook(t, textUpsert(INSTANCE, CUSTOMER_WA, 'Hello', 'S1'))
+    await settle(t)
+    await webhook(t, textUpsert(INSTANCE, CUSTOMER_WA, 'Abeg', 'S2'))
+    await settle(t)
+    expect(calls.filter((c) => c.url.includes('api.anthropic.com'))).toHaveLength(2)
+  })
+
+  it('keeps a few seconds between messages on a newly linked number', async () => {
+    const t = setup()
+    fakes()
+    const { sellerId } = await linkedSeller(t, 2 * 24 * HOUR)
+    await customerWrote(t, sellerId)
+    await t.run((ctx) =>
+      ctx.db.insert('outboundMessages', { sellerId, channel: 'seller', recipient: '+233200000001', text: 'x', status: 'done', sentAt: Date.now() - 1000, createdAt: Date.now() }),
+    )
+    const id = await queue(t, sellerId, 'Next one')
+    await t.action(internal.outbound.send, { id })
+    expect((await message(t, id)).status).toBe('pending')
+    await settle(t)
+    expect((await message(t, id)).status).toBe('done')
+  })
+
+  it('doesn’t hold messages on an older link', async () => {
+    const t = setup()
+    const calls = fakes()
+    const { sellerId } = await linkedSeller(t)
+    await customerWrote(t, sellerId)
+    await t.run((ctx) =>
+      ctx.db.insert('outboundMessages', { sellerId, channel: 'seller', recipient: '+233200000001', text: 'x', status: 'done', sentAt: Date.now() - 1000, createdAt: Date.now() }),
+    )
+    const id = await queue(t, sellerId, 'Right away')
+    await t.action(internal.outbound.send, { id })
+    expect((await message(t, id)).sendingAt).toBeTypeOf('number')
+    await settle(t)
+    expect(calls.some((c) => c.url.includes('/message/sendText/'))).toBe(true)
+  })
+})

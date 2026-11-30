@@ -127,6 +127,12 @@ function LinkWhatsApp({
 
   return (
     <>
+      {status.loggedOut && (
+        <p className={styles.error} role="status">
+          WhatsApp logged Stallo out. This happens after an account change, like connecting the number to Facebook or changing security
+          settings. Link it again below.
+        </p>
+      )}
       <LinkRisk />
       {status.pairingAvailable && (
         <Segmented
@@ -198,6 +204,7 @@ function LinkWhatsApp({
         Stallo only replies to people who message you first, and never sends promotions from your number. When you reply to a customer yourself,
         Stallo stays quiet in that chat for 3 hours.
       </p>
+      <p className={styles.choiceHint}>If you connect this number to Facebook or change WhatsApp security settings, WhatsApp logs Stallo out. Link it again here.</p>
     </>
   )
 }
@@ -227,6 +234,7 @@ function WhatsAppConnected({ phone, disconnect }: { phone?: string; disconnect: 
         Customers can order on <strong>{phone ? formatGhanaPhone(phone) : 'your WhatsApp number'}</strong>. Stallo replies within
         seconds and brings anything unclear to you. When you reply to a customer yourself, Stallo stays quiet in that chat for 3 hours.
       </p>
+      <p className={styles.choiceHint}>If you connect this number to Facebook or change WhatsApp security settings, WhatsApp logs Stallo out. Link it again here.</p>
       <Button variant="secondary" onClick={() => setConfirming(true)}>
         Disconnect
       </Button>
