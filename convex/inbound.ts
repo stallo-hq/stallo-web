@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
-import { internalAction, internalMutation, internalQuery } from './_generated/server'
+import { internalAction, internalMutation, internalQuery, type QueryCtx } from './_generated/server'
 import { confidenceThreshold, extract, type AssistantInput } from './integrations/assistant'
 import { matchPicture, visionConfigured, type CatalogueItem, type Picture, type PictureMatch } from './integrations/vision'
 import { describeMessage, downloadMedia, messageText, type InboundWhatsAppMessage } from './integrations/evolution'
@@ -33,6 +33,14 @@ import { queueMessage } from './model/outbound'
 
 export const MAX_ATTEMPTS = 3
 const STUCK_AFTER_MS = 2 * 60 * 1000
+/**
+ * People often send an order in several quick messages ("hi", "abeg", "I want 2").
+ * Each message waits this long before it's answered; if another text arrives in the
+ * meantime, they're answered together with one reply instead of one reply each.
+ */
+export const BURST_WAIT_MS = 4000
+/** Earlier texts merged into one reply, at most. */
+const BURST_MAX = 10
 
 const incomingMessage = v.object({
   id: v.string(),
@@ -69,11 +77,54 @@ export const receive = internalMutation({
         attempts: 0,
         receivedAt: Date.now(),
       })
-      await ctx.scheduler.runAfter(0, internal.inbound.processMessage, { id })
+      await ctx.scheduler.runAfter(BURST_WAIT_MS, internal.inbound.processMessage, { id })
     }
     return null
   },
 })
+
+function isText(message: Doc<'inboundMessages'>): boolean {
+  const text = messageText(message.raw as InboundWhatsAppMessage)
+  return text !== null && text.trim() !== ''
+}
+
+/**
+ * Another text from the same person came within `BURST_WAIT_MS` of this one, so that
+ * one answers both. Decided by arrival times only, so it holds whatever order the
+ * messages are processed in.
+ */
+async function hasNewerText(ctx: QueryCtx, message: Doc<'inboundMessages'>): Promise<boolean> {
+  const newer = await ctx.db
+    .query('inboundMessages')
+    .withIndex('by_seller_from_received', (q) =>
+      q
+        .eq('sellerId', message.sellerId)
+        .eq('from', message.from)
+        .gt('receivedAt', message.receivedAt)
+        .lte('receivedAt', message.receivedAt + BURST_WAIT_MS),
+    )
+    .take(BURST_MAX)
+  return newer.some(isText)
+}
+
+/** The earlier texts of this burst (each within `BURST_WAIT_MS` of the next), oldest first. */
+async function burstBefore(ctx: QueryCtx, message: Doc<'inboundMessages'>): Promise<string[]> {
+  const earlier = await ctx.db
+    .query('inboundMessages')
+    .withIndex('by_seller_from_received', (q) =>
+      q.eq('sellerId', message.sellerId).eq('from', message.from).lt('receivedAt', message.receivedAt),
+    )
+    .order('desc')
+    .take(BURST_MAX)
+  const texts: string[] = []
+  let next = message.receivedAt
+  for (const m of earlier) {
+    if (next - m.receivedAt > BURST_WAIT_MS || !isText(m)) break
+    texts.unshift(messageText(m.raw as InboundWhatsAppMessage)!.trim())
+    next = m.receivedAt
+  }
+  return texts
+}
 
 /**
  * Human takeover: the seller typed a reply on their own phone (a `fromMe`
@@ -152,6 +203,7 @@ export const fail = internalMutation({
 
 type Context =
   | { kind: 'ignore' }
+  | { kind: 'merged' }
   | { kind: 'rider_pin'; deliveryId: Doc<'deliveries'>['_id']; pin: string }
   | { kind: 'seller_handling'; text: string }
   | { kind: 'bot_loop'; text: string }
@@ -235,6 +287,9 @@ export const context = internalQuery({
       }
     }
     if (text === null || text.trim() === '') return { kind: 'media', text: `[${raw.type}]`, mediaType: raw.type.replace(/_/g, ' ') }
+    if (await hasNewerText(ctx, message)) return { kind: 'merged' }
+    const burst = await burstBefore(ctx, message)
+    const said = burst.length > 0 ? [...burst, text.trim()].join('\n') : text
 
     const order = conversation?.draftOrderId ? await ctx.db.get(conversation.draftOrderId) : null
     const open = order && ['draft', 'awaiting_confirmation', 'awaiting_payment'].includes(order.status) ? order : null
@@ -247,7 +302,7 @@ export const context = internalQuery({
 
     return {
       kind: 'text',
-      text,
+      text: said,
       sellerId: seller._id,
       assistant: {
         businessName: seller.businessName,
@@ -264,7 +319,7 @@ export const context = internalQuery({
         awaitingConfirmation: open?.status === 'awaiting_confirmation',
         paidOrder: paid ? describeInProgress(paid) : null,
         history: (conversation?.history ?? []).slice(-8).map(({ from, text }) => ({ from, text })),
-        message: text.slice(0, 2000),
+        message: said.slice(0, 2000),
       },
     }
   },
@@ -326,6 +381,7 @@ export const apply = internalMutation({
       v.object({ kind: v.literal('image'), text: v.string(), match: v.union(v.null(), pictureMatch) }),
       v.object({ kind: v.literal('seller_handling'), text: v.string() }),
       v.object({ kind: v.literal('bot_loop'), text: v.string() }),
+      v.object({ kind: v.literal('merged') }),
     ),
   },
   returns: v.null(),
@@ -334,6 +390,11 @@ export const apply = internalMutation({
     if (!message || message.status !== 'pending' || !message.sellerId) return null
     const seller = await ctx.db.get(message.sellerId)
     if (!seller) return null
+    if (input.kind === 'merged') {
+      // Answered with the customer's next message (see `burstBefore`).
+      await ctx.db.patch(id, { status: 'done', merged: true, error: undefined })
+      return null
+    }
     if (input.kind === 'seller_handling') await recordWhileSellerHandling(ctx, message, seller, input.text)
     else if (input.kind === 'bot_loop') await pauseForBotLoop(ctx, message, seller, input.text)
     else await handleCustomerMessage(ctx, message, seller, input)
@@ -373,6 +434,9 @@ export const processMessage = internalAction({
       const c = await ctx.runQuery(internal.inbound.context, { id })
       switch (c.kind) {
         case 'ignore':
+          return null
+        case 'merged':
+          await ctx.runMutation(internal.inbound.apply, { id, input: { kind: 'merged' } })
           return null
         case 'rider_pin':
           await ctx.runMutation(internal.inbound.applyRiderPin, { id, deliveryId: c.deliveryId, pin: c.pin })

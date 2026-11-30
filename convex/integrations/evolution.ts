@@ -237,7 +237,21 @@ export type WebhookEvent =
   | { kind: 'ignore' }
 
 /** Message kinds that aren't something a person said (edits, deletes, reactions, key exchanges). */
-const IGNORED_TYPES = new Set(['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'messageContextInfo', 'pollUpdateMessage', 'editedMessage'])
+const IGNORED_TYPES = new Set([
+  'protocolMessage',
+  'reactionMessage',
+  'senderKeyDistributionMessage',
+  'messageContextInfo',
+  'pollUpdateMessage',
+  'editedMessage',
+  // Sent by businesses and WhatsApp/Meta itself (templates, buttons, lists), never typed by a customer.
+  // Replying to these looks like a bot talking to a bot.
+  'templateMessage',
+  'interactiveMessage',
+  'buttonsMessage',
+  'listMessage',
+  'highlyStructuredMessage',
+])
 
 /** "233241234567@s.whatsapp.net" → "233241234567". Null for groups, broadcasts, channels and unresolved @lid ids. */
 export function phoneFromJid(jid: string | undefined): string | null {

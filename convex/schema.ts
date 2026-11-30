@@ -103,6 +103,9 @@ export default defineSchema({
     pairingCode: v.optional(v.string()),
     startedAt: v.number(),
     error: v.optional(v.string()),
+    // Why the link last closed (WhatsApp's disconnect code, e.g. 401 = logged out) and when.
+    closeReason: v.optional(v.number()),
+    closedAt: v.optional(v.number()),
   })
     .index('by_seller', ['sellerId'])
     .index('by_instance', ['instance']),
@@ -185,6 +188,8 @@ export default defineSchema({
     lastAttemptAt: v.optional(v.number()),
     error: v.optional(v.string()),
     receivedAt: v.number(),
+    // Part of a quick burst: answered together with the customer's next message.
+    merged: v.optional(v.boolean()),
   })
     .index('by_whatsapp_message_id', ['whatsappMessageId'])
     .index('by_status_and_received', ['status', 'receivedAt'])

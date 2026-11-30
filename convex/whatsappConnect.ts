@@ -81,6 +81,8 @@ export const status = query({
     pairingPhone: v.union(v.string(), v.null()),
     phone: v.union(v.string(), v.null()),
     error: v.union(v.string(), v.null()),
+    /** The last link ended because WhatsApp logged Stallo out (an account or security change). */
+    loggedOut: v.boolean(),
     canStartAt: v.number(),
   }),
   handler: async (ctx) => {
@@ -98,6 +100,7 @@ export const status = query({
       pairingPhone: pairing ?? null,
       phone: seller.whatsappDisplayPhone ?? null,
       error: session?.error ?? null,
+      loggedOut: seller.whatsappConnectedAt === undefined && session?.state === 'close' && session.closeReason === LOGGED_OUT,
       canStartAt: session?.state === 'connecting' ? session.startedAt + START_COOLDOWN_MS : 0,
     }
   },
@@ -254,16 +257,23 @@ const FINAL_DISCONNECTS = new Set([401, 402, 403, 406])
 export const DROP_GRACE_MS = 3 * 60 * 1000
 const DROP_CHECKS = 3
 
+/** WhatsApp's code for "this device was logged out" (an account or security change, a ban). */
+export const LOGGED_OUT = 401
+
 /** The link is really gone: say so in the dashboard and by SMS. */
-async function markUnlinked(ctx: MutationCtx, seller: Doc<'sellers'>) {
+async function markUnlinked(ctx: MutationCtx, seller: Doc<'sellers'>, reason?: number) {
   if (seller.whatsappConnectedAt === undefined) return
+  console.info(`WhatsApp unlinked for seller ${seller._id}, reason ${reason ?? 'unknown'}`)
+  const loggedOut = reason === LOGGED_OUT
   await ctx.db.patch(seller._id, { whatsappConnectedAt: undefined })
   await raiseAttention(ctx, {
     sellerId: seller._id,
     type: 'whatsapp_disconnected',
-    summary: 'WhatsApp was unlinked, so Stallo can’t read or reply to messages. Link it again under Settings > WhatsApp.',
+    summary: loggedOut
+      ? 'WhatsApp logged Stallo out. This happens after an account change, like connecting the number to Facebook or changing security settings. Link it again under Settings > WhatsApp.'
+      : 'WhatsApp was unlinked, so Stallo can’t read or reply to messages. Link it again under Settings > WhatsApp.',
   })
-  await textSeller(ctx, seller, copy.sellerWhatsAppDisconnected(seller.businessName))
+  await textSeller(ctx, seller, copy.sellerWhatsAppDisconnected(seller.businessName, loggedOut))
 }
 
 /** Webhook (and `start`): the session's state changed. */
@@ -293,7 +303,7 @@ export const onConnection = internalMutation({
           return null
         }
       }
-      await ctx.db.patch(session._id, { state: 'open', qr: undefined, pairingCode: undefined, error: undefined })
+      await ctx.db.patch(session._id, { state: 'open', qr: undefined, pairingCode: undefined, error: undefined, closeReason: undefined, closedAt: undefined })
       if (seller.whatsappConnectedAt === undefined) {
         await ctx.db.patch(seller._id, {
           whatsappDisplayPhone: e164,
@@ -314,6 +324,7 @@ export const onConnection = internalMutation({
     // A linked phone dropped for a moment (network, server restart): WhatsApp reconnects by
     // itself, so check back before raising the alarm.
     if (state === 'close' && seller.whatsappConnectedAt !== undefined && !(statusReason !== undefined && FINAL_DISCONNECTS.has(statusReason))) {
+      await ctx.db.patch(session._id, { closeReason: statusReason, closedAt: Date.now() })
       await ctx.scheduler.runAfter(DROP_GRACE_MS, internal.whatsappConnect.confirmDrop, { instance, check: 1 })
       return null
     }
@@ -323,13 +334,15 @@ export const onConnection = internalMutation({
       state: 'close',
       qr: undefined,
       pairingCode: undefined,
+      closedAt: Date.now(),
+      closeReason: statusReason,
       ...(state === 'refused'
         ? { error: EXPIRED }
         : seller.whatsappConnectedAt === undefined && statusReason !== undefined && FINAL_DISCONNECTS.has(statusReason)
           ? { error: REFUSED }
           : {}),
     })
-    await markUnlinked(ctx, seller)
+    await markUnlinked(ctx, seller, statusReason)
     return null
   },
 })
@@ -363,7 +376,7 @@ export const dropped = internalMutation({
     const found = await sessionByInstance(ctx, instance)
     if (!found) return null
     await ctx.db.patch(found.session._id, { state: 'close', qr: undefined, pairingCode: undefined })
-    await markUnlinked(ctx, found.seller)
+    await markUnlinked(ctx, found.seller, found.session.closeReason)
     return null
   },
 })
