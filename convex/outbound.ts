@@ -162,7 +162,9 @@ export const claim = internalMutation({
     return {
       kind: 'whatsapp',
       instance: seller!.whatsappInstance!,
-      to: message.recipient,
+      // Reply in the chat they wrote from: chats moved to a hidden "@lid" id don't receive
+      // messages sent to the plain number.
+      to: raw?.jid?.endsWith('@lid') ? raw.jid : message.recipient,
       text: message.text,
       read: raw?.jid && raw.id ? { jid: raw.jid, id: raw.id } : null,
     }
