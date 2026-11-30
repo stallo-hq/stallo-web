@@ -78,6 +78,9 @@ export async function findOrCreateConversation(
  */
 export const SELLER_QUIET_MS = 3 * 60 * 60 * 1000
 
+/** How long a read-back receiver number waits for the buyer's yes. */
+const PENDING_CHANGE_MS = 30 * 60 * 1000
+
 export function sellerIsHandling(conversation: Pick<Doc<'conversations'>, 'sellerActiveUntil'> | null, now = Date.now()) {
   return conversation?.sellerActiveUntil !== undefined && conversation.sellerActiveUntil > now
 }
@@ -298,6 +301,36 @@ async function handleText(
     }
   }
 
+  // Yes or no to a new receiver number we read back.
+  const saysYes = extraction.intent === 'confirm' || /^\W*(yes|yeah|yep|ok|okay|correct|confirm|aane|yoo)\W*$/i.test(input.text)
+  const saysNo = extraction.intent === 'cancel' || /^\W*(no|nope|daabi|wrong)\W*$/i.test(input.text)
+  if (state.order === null && (saysYes || saysNo)) {
+    const paid = await inProgressOrder(ctx, seller._id, customer._id)
+    const pending = paid?.pendingChange
+    if (paid && pending && Date.now() - pending.at < PENDING_CHANGE_MS) {
+      if (saysNo) {
+        await ctx.db.patch(paid._id, { pendingChange: undefined })
+        state.replies.push(copy.pendingChangeDropped(paid))
+        return
+      }
+      await changePaidOrder(
+        ctx,
+        state,
+        inbound,
+        paid,
+        input.text,
+        {
+          address: pending.address ?? null,
+          location: pending.location,
+          recipient: { name: pending.recipientName ?? null, phone: pending.recipientPhone },
+          outsideArea: pending.outsideArea ?? null,
+        },
+        true,
+      )
+      return
+    }
+  }
+
   // About an order that's already paid. Stallo answers "where is it" and makes safe
   // delivery changes itself; money and complaints go to the seller. Never a new order.
   const wantsNoNewItems = extraction.items === null || extraction.items.length === 0
@@ -470,6 +503,7 @@ async function changePaidOrder(
     recipient?: { name: string | null; phone: string | null }
     outsideArea?: boolean | null
   },
+  confirmed = false,
 ) {
   const { seller, customer } = state
   const who = customer.name ?? customer.phone
@@ -508,6 +542,28 @@ async function changePaidOrder(
     return
   }
 
+  // A number we can't read: change nothing and ask for it again.
+  if (change.recipient?.phone && toE164Ghana(change.recipient.phone) === null) {
+    state.replies.push(...notes)
+    return
+  }
+
+  // A new receiver number is read back first: a typo would send the code to a stranger.
+  if (!confirmed && fields.recipientPhone !== undefined && fields.recipientPhone !== order.recipientPhone) {
+    await ctx.db.patch(order._id, {
+      pendingChange: {
+        address: change.address ?? undefined,
+        location: change.location,
+        recipientName: change.recipient?.name ?? undefined,
+        recipientPhone: fields.recipientPhone,
+        outsideArea: change.outsideArea ?? undefined,
+        at: Date.now(),
+      },
+    })
+    state.replies.push(copy.confirmNewReceiver(order, fields.recipientName ?? order.recipientName ?? null, fields.recipientPhone, address))
+    return
+  }
+
   const now = Date.now()
   const preview = { ...order, ...fields, address: address ?? undefined }
   const what = [receiverLabel(preview) ? `to ${receiverLabel(preview)}` : null, preview.address ? `at ${preview.address}` : null].filter(Boolean).join(' ')
@@ -515,6 +571,7 @@ async function changePaidOrder(
     ...fields,
     ...(addressChanged ? { address: change.address! } : {}),
     ...(out ? { changesWhileOut: (order.changesWhileOut ?? 0) + 1 } : {}),
+    pendingChange: undefined,
     timeline: [...order.timeline, { status: order.status, at: now, note: `Customer changed the delivery: now ${what}`.slice(0, 300) }],
   })
   const updated = (await ctx.db.get(order._id))!
@@ -692,6 +749,7 @@ function deliveryFields(
     const phone = toE164Ghana(change.recipient.phone)
     if (phone === null) notes.push(copy.recipientPhoneUnreadable(change.recipient.name ?? previous?.recipientName ?? null))
     else if (phone !== state.customer.phone) fields.recipientPhone = phone
+    else if (change.recipient.name) notes.push(copy.receiverIsBuyer())
   }
 
   let newlyOutside = false
