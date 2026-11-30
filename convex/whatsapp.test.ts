@@ -672,3 +672,50 @@ describe('hidden @lid chats', () => {
     expect((send!.body as { number: string }).number).toBe(CUSTOMER_WA)
   })
 })
+
+describe('hidden @lid chats, as Evolution 2.3 sends them', () => {
+  it('looks up the hidden chat id the webhook left out and replies there', async () => {
+    const t = setup()
+    const calls = fakes({
+      [`${EVOLUTION}/chat/findMessages/`]: () => ({ messages: { records: [{ key: { id: 'LID2', remoteJid: '211922393763956@lid' } }] } }),
+    })
+    await linkedSeller(t)
+    await webhook(t, {
+      event: 'messages.upsert',
+      instance: INSTANCE,
+      data: {
+        // Evolution replaced the @lid id with the phone number; only addressingMode is left.
+        key: { remoteJid: `${CUSTOMER_WA}@s.whatsapp.net`, remoteJidAlt: `${CUSTOMER_WA}@s.whatsapp.net`, addressingMode: 'lid', fromMe: false, id: 'LID2' },
+        pushName: 'Kwesi',
+        messageType: 'conversation',
+        message: { conversation: 'Hello' },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+      },
+    })
+    await settle(t)
+    const sends = calls.filter((c) => c.url.includes('/message/sendText/'))
+    expect(sends).toHaveLength(1)
+    expect((sends[0].body as { number: string }).number).toBe('211922393763956@lid')
+  })
+
+  it('still replies to the number if the lookup fails', async () => {
+    const t = setup()
+    const calls = fakes({ [`${EVOLUTION}/chat/findMessages/`]: () => new Response('down', { status: 500 }) })
+    await linkedSeller(t)
+    await webhook(t, {
+      event: 'messages.upsert',
+      instance: INSTANCE,
+      data: {
+        key: { remoteJid: `${CUSTOMER_WA}@s.whatsapp.net`, remoteJidAlt: `${CUSTOMER_WA}@s.whatsapp.net`, addressingMode: 'lid', fromMe: false, id: 'LID3' },
+        pushName: 'Kwesi',
+        messageType: 'conversation',
+        message: { conversation: 'Hello' },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+      },
+    })
+    await settle(t)
+    const sends = calls.filter((c) => c.url.includes('/message/sendText/'))
+    expect(sends).toHaveLength(1)
+    expect((sends[0].body as { number: string }).number).toBe(CUSTOMER_WA)
+  })
+})

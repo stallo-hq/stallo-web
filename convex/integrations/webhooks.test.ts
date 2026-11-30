@@ -70,6 +70,9 @@ describe('Evolution webhook payload', () => {
   it('uses the phone number when WhatsApp hides it behind a @lid id, and skips the message when it can’t', () => {
     const withAlt = parseWebhook(upsert({ key: { remoteJid: '1234@lid', remoteJidAlt: CUSTOMER_JID, id: 'L1' }, messageType: 'conversation', message: { conversation: 'Hi' } }))
     expect(withAlt).toMatchObject({ kind: 'message', message: { from: '233241234567', jid: '1234@lid' } })
+    // Evolution can also send them the other way round.
+    const swapped = parseWebhook(upsert({ key: { remoteJid: CUSTOMER_JID, remoteJidAlt: '1234@lid', id: 'L3' }, messageType: 'conversation', message: { conversation: 'Hi' } }))
+    expect(swapped).toMatchObject({ kind: 'message', message: { from: '233241234567', jid: '1234@lid' } })
     expect(parseWebhook(upsert({ key: { remoteJid: '1234@lid', id: 'L2' }, messageType: 'conversation', message: { conversation: 'Hi' } }))).toEqual({ kind: 'ignore' })
   })
 
