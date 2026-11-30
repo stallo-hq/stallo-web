@@ -21,6 +21,7 @@ import {
 import { rankProducts } from './matching'
 import { checkPin, isPinShaped } from './model/delivery'
 import { SHORTLIST_SIZE, shortlist } from './model/matching'
+import { describeInProgress, inProgressOrder } from './model/orders'
 import { queueMessage } from './model/outbound'
 
 /**
@@ -241,6 +242,7 @@ export const context = internalQuery({
       .query('products')
       .withIndex('by_seller', (q) => q.eq('sellerId', seller._id))
       .take(500)
+    const paid = customer ? await inProgressOrder(ctx, seller._id, customer._id) : null
 
     return {
       kind: 'text',
@@ -259,6 +261,7 @@ export const context = internalQuery({
         recipient: open?.recipientName || open?.recipientPhone ? [open.recipientName, open.recipientPhone].filter(Boolean).join(', ') : null,
         deliveryAreas: seller.deliveryAreas ?? null,
         awaitingConfirmation: open?.status === 'awaiting_confirmation',
+        paidOrder: paid ? describeInProgress(paid) : null,
         history: (conversation?.history ?? []).slice(-8).map(({ from, text }) => ({ from, text })),
         message: text.slice(0, 2000),
       },
@@ -285,6 +288,7 @@ const extraction = v.object({
   unmatched: v.array(v.string()),
   reply: v.union(v.null(), v.string()),
   needs_business: v.union(v.null(), v.boolean()),
+  about_paid_order: v.union(v.null(), v.boolean()),
   confidence: v.number(),
 })
 

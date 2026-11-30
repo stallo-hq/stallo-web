@@ -9,7 +9,7 @@ import { raiseAttention } from './attention'
 import { copy } from './copy'
 import { calculateFee, cashAllowed, sellerFeeConfig } from './fees'
 import { onlineAmount, startFulfilment } from './fulfilment'
-import { nextOrderNumber, orderLabel, subtotalOf, transition } from './orders'
+import { inProgressOrder, nextOrderNumber, orderLabel, subtotalOf, transition } from './orders'
 import { queueInOrder } from './outbound'
 
 /**
@@ -289,6 +289,25 @@ async function handleText(
     const mine = outForDelivery.find((o) => o.customerId === customer._id)
     if (mine?.deliveryId) {
       await ctx.scheduler.runAfter(0, internal.deliveries.resendPin, { deliveryId: mine.deliveryId })
+      return
+    }
+  }
+
+  // About an order that's already paid (change the receiver, where is it, cancel...):
+  // only the seller can act on it, so pass it on instead of starting a new order.
+  const wantsNoNewItems = extraction.items === null || extraction.items.length === 0
+  if (state.order === null && wantsNoNewItems && (extraction.about_paid_order || extraction.intent === 'cancel')) {
+    const paid = await inProgressOrder(ctx, seller._id, customer._id)
+    if (paid) {
+      state.replies.push(copy.aboutPaidOrder(paid, seller.businessName))
+      await raiseAttention(ctx, {
+        sellerId: seller._id,
+        type: 'low_confidence',
+        orderId: paid._id,
+        inboundMessageId: inbound._id,
+        summary: `${customer.name ?? customer.phone} wrote about paid order ${orderLabel(paid)}: “${input.text.slice(0, 200)}”. Reply to them on WhatsApp.`,
+        notify: true,
+      })
       return
     }
   }

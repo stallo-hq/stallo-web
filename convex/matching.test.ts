@@ -164,7 +164,7 @@ describe('matching a message against a big catalogue', () => {
       ...hfRoute(state),
       'evolution.test/': () => ({ key: { id: `OUT${Math.random()}` } }),
       'api.anthropic.com/v1/messages': () =>
-        claudeAnswer({ intent: 'question', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: 'Yes we have it.', needs_business: null, confidence: 0.9 }),
+        claudeAnswer({ intent: 'question', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: 'Yes we have it.', needs_business: null, about_paid_order: null, confidence: 0.9 }),
     })
     const ama = await seller(t, '+233241234567', 'Ama’s Kitchen')
     const sellerId = (await ama.query(api.sellers.mine, {}))!._id

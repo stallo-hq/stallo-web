@@ -18,7 +18,7 @@ const CUSTOMER = '+233201112222'
 const RIDER = '+233271234567'
 
 function answer(partial: Partial<Extraction>): Extraction {
-  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, confidence: 0.95, ...partial }
+  return { intent: 'order', items: null, address: null, customer_name: null, recipient_name: null, recipient_phone: null, outside_delivery_area: null, pay_with: null, unmatched: [], reply: null, needs_business: null, about_paid_order: null, confidence: 0.95, ...partial }
 }
 
 let messageCounter = 0
@@ -389,6 +389,48 @@ async function paidOrder(t: T, productId: Id<'products'>, extra: { recipientName
     })
   })
 }
+
+describe('messages about a paid order', () => {
+  async function ordersOf(t: T) {
+    return t.run((ctx) => ctx.db.query('orders').collect())
+  }
+
+  it('passes a change to a paid order to the seller instead of starting a new order', async () => {
+    const { t, productId, answers, sent, calls } = await world()
+    const orderId = await paidOrder(t, productId)
+    answers.push(answer({ intent: 'order', about_paid_order: true }))
+    await whatsappWebhook(t, 'Okay but i want it delivered to someone else')
+    await settle(t)
+    const prompt = JSON.stringify(calls.filter((c) => c.url.includes('anthropic')).map((c) => c.body))
+    expect(prompt).toContain('Order already paid (only the business can change it): #1001: 2 × Jollof with chicken, paid, being prepared')
+    const replies = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text)
+    expect(replies.at(-1)).toContain('passed your message about order #1001')
+    expect(replies.some((r) => r?.includes('What would you like to order'))).toBe(false)
+    expect((await ordersOf(t)).map((o) => o._id)).toEqual([orderId])
+    const items = await t.run((ctx) => ctx.db.query('attentionItems').collect())
+    expect(items.find((i) => i.orderId === orderId)?.summary).toContain('wrote about paid order #1001')
+  })
+
+  it('sends a cancel request for a paid order to the seller', async () => {
+    const { t, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId)
+    answers.push(answer({ intent: 'cancel' }))
+    await whatsappWebhook(t, 'I no want am again')
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))?.status).toBe('paid')
+    const replies = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text)
+    expect(replies.at(-1)).toContain('passed your message about order #1001')
+  })
+
+  it('still takes a new order from a customer with a paid one', async () => {
+    const { t, productId, answers } = await world()
+    await paidOrder(t, productId)
+    answers.push(answer({ intent: 'order', items: [{ product_id: productId, quantity: 1 }], about_paid_order: false }))
+    await whatsappWebhook(t, 'Add another jollof for tomorrow')
+    await settle(t)
+    expect(await ordersOf(t)).toHaveLength(2)
+  })
+})
 
 describe('asking for the address', () => {
   it('takes a short reply as the address even when the assistant is unsure', async () => {

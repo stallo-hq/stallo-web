@@ -1,6 +1,6 @@
 import { ConvexError } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
-import type { MutationCtx } from '../_generated/server'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
 
 export type OrderStatus = Doc<'orders'>['status']
 export type PaymentStatus = Doc<'orders'>['paymentStatus']
@@ -100,4 +100,37 @@ export async function nextOrderNumber(ctx: MutationCtx, sellerId: Id<'sellers'>)
 
 export function orderLabel(order: Pick<Doc<'orders'>, 'number' | '_id'>): string {
   return order.number !== undefined ? `#${order.number}` : `#${order._id.slice(-5).toUpperCase()}`
+}
+
+/** Paid but not yet delivered: only the seller can change these. */
+const IN_PROGRESS = ['dispatched', 'delivery_failed', 'paid'] as const
+const IN_PROGRESS_DAYS = 7
+
+/** The customer's most recent order that is paid and not yet delivered, if any (last 7 days). */
+export async function inProgressOrder(ctx: QueryCtx, sellerId: Id<'sellers'>, customerId: Id<'customers'>, now = Date.now()) {
+  const since = now - IN_PROGRESS_DAYS * 24 * 60 * 60 * 1000
+  let latest: Doc<'orders'> | null = null
+  for (const status of IN_PROGRESS) {
+    const orders = await ctx.db
+      .query('orders')
+      .withIndex('by_seller_and_status', (q) => q.eq('sellerId', sellerId).eq('status', status))
+      .order('desc')
+      .take(100)
+    const mine = orders.find((o) => o.customerId === customerId && o._creationTime > since)
+    if (mine && (!latest || mine._creationTime > latest._creationTime)) latest = mine
+  }
+  return latest
+}
+
+const IN_PROGRESS_WORDS: Record<(typeof IN_PROGRESS)[number], string> = {
+  paid: 'paid, being prepared',
+  dispatched: 'out for delivery',
+  delivery_failed: 'delivery failed, waiting for the business',
+}
+
+/** "#1003: 1 × Iphone, out for delivery", for the assistant. */
+export function describeInProgress(order: Doc<'orders'>): string {
+  const items = order.items.map((i) => `${i.qty} × ${i.name}`).join(', ')
+  const words = IN_PROGRESS_WORDS[order.status as (typeof IN_PROGRESS)[number]] ?? order.status
+  return `${orderLabel(order)}: ${items}, ${words}`
 }
