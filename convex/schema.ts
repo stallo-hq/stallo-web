@@ -225,6 +225,17 @@ export default defineSchema({
     deliveryId: v.optional(v.id('deliveries')),
     // Address or receiver changes the customer made while the order was with a rider (one is allowed).
     changesWhileOut: v.optional(v.number()),
+    // A new receiver number for a paid order, waiting for the buyer to confirm it.
+    pendingChange: v.optional(
+      v.object({
+        address: v.optional(v.string()),
+        location: v.optional(v.object({ lat: v.number(), lng: v.number() })),
+        recipientName: v.optional(v.string()),
+        recipientPhone: v.string(),
+        outsideArea: v.optional(v.boolean()),
+        at: v.number(),
+      }),
+    ),
     paymentUrl: v.optional(v.string()),
     note: v.optional(v.string()),
     timeline: v.array(v.object({ status: orderStatus, at: v.number(), note: v.optional(v.string()) })),

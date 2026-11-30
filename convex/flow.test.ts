@@ -366,6 +366,22 @@ describe('seller isolation', () => {
   })
 })
 
+/** The buyer confirms a receiver number Stallo read back. */
+async function sayYes(t: T, answers: unknown[]) {
+  answers.push(answer({ intent: 'confirm' }))
+  await whatsappWebhook(t, 'Yes')
+  await settle(t)
+}
+
+/** What the buyer was sent, in order. */
+async function buyerTexts(sent: () => Promise<{ recipient: string; text?: string }[]>) {
+  return (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text ?? '')
+}
+
+async function allAttention(t: T) {
+  return t.run((ctx) => ctx.db.query('attentionItems').take(100))
+}
+
 /** Puts a paid order for 2 × the product straight into the database. */
 async function paidOrder(t: T, productId: Id<'products'>, extra: { recipientName?: string; recipientPhone?: string } = {}) {
   return t.run(async (ctx) => {
@@ -432,7 +448,12 @@ describe('messages about a paid order', () => {
     answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Ama', recipient_phone: '024 123 4567', address: 'Adenta' }))
     await whatsappWebhook(t, 'Send it to my sister Ama, 024 123 4567 at Adenta instead')
     await settle(t)
+    // A new number is read back first, and nothing changes until the buyer says yes.
+    expect((await customerReplies(sent)).at(-1)).toBe('Send order #1001 to Ama on 024 123 4567 at Adenta? Reply yes to confirm, or send the right number.')
+    expect((await t.run((ctx) => ctx.db.get(orderId)))?.address).toBe('Madina')
+    await sayYes(t, answers)
     const order = (await t.run((ctx) => ctx.db.get(orderId)))!
+    expect(order.pendingChange).toBeUndefined()
     expect(order).toMatchObject({ status: 'paid', address: 'Adenta', recipientName: 'Ama', recipientPhone: '+233241234567' })
     expect(order.timeline.at(-1)?.note).toContain('Customer changed the delivery')
     expect((await customerReplies(sent)).at(-1)).toBe('Done. Order #1001 will now go to Ama (024 123 4567) at Adenta.')
@@ -448,6 +469,7 @@ describe('messages about a paid order', () => {
     answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Kofi', recipient_phone: '0551234567', address: 'Kasoa' }))
     await whatsappWebhook(t, 'Change am go Kasoa, give am my brother Kofi 0551234567')
     await settle(t)
+    await sayYes(t, answers)
     const messages = await sent()
     expect(messages.find((m) => m.recipient === RIDER_PHONE && m.text?.startsWith('Change for order #1001'))?.text).toContain('Address: Kasoa')
     expect(messages.some((m) => m.recipient === '+233551234567' && m.text?.includes('Your delivery code is'))).toBe(true)
@@ -707,9 +729,60 @@ describe('ordering for someone else', () => {
     answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi', recipient_phone: '0201234567' }))
     await whatsappWebhook(t, 'Give it to Esi 0201234567 instead')
     await settle(t)
+    await sayYes(t, answers)
     const messages = await sent()
     expect(messages.find((m) => m.recipient === '+233245551234')?.text).toContain('is no longer coming to you')
     expect(messages.find((m) => m.recipient === '+233201234567')?.text).toContain('Hello Esi.')
+  })
+
+  it('leaves the order as it was when the buyer says no to the number read back', async () => {
+    const { t, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId, { recipientName: 'Akos', recipientPhone: '+233245551234' })
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi', recipient_phone: '0201234567' }))
+    await whatsappWebhook(t, 'Give it to Esi 0201234567 instead')
+    await settle(t)
+    answers.push(answer({ intent: 'cancel' }))
+    await whatsappWebhook(t, 'No')
+    await settle(t)
+    const order = (await t.run((ctx) => ctx.db.get(orderId)))!
+    expect(order).toMatchObject({ status: 'paid', recipientName: 'Akos', recipientPhone: '+233245551234' })
+    expect(order.pendingChange).toBeUndefined()
+    expect((await buyerTexts(sent)).at(-1)).toBe("Okay, I haven't changed order #1001.")
+    expect((await sent()).some((m) => m.recipient === '+233201234567' || m.recipient === '+233245551234')).toBe(false)
+    expect(await allAttention(t)).toHaveLength(0)
+  })
+
+  it('takes a plain yes even when the assistant reads it as something else', async () => {
+    const { t, productId, answers } = await world()
+    const orderId = await paidOrder(t, productId)
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi', recipient_phone: '0201234567' }))
+    await whatsappWebhook(t, 'Give it to Esi 0201234567')
+    await settle(t)
+    answers.push(answer({ intent: 'greeting' }))
+    await whatsappWebhook(t, 'Yes.')
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))).toMatchObject({ recipientName: 'Esi', recipientPhone: '+233201234567' })
+  })
+
+  it('asks again for a number it cannot read, and changes nothing', async () => {
+    const { t, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId, { recipientName: 'Akos', recipientPhone: '+233245551234' })
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi', recipient_phone: '02457' }))
+    await whatsappWebhook(t, 'Give it to Esi 02457')
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(orderId)))).toMatchObject({ recipientName: 'Akos', recipientPhone: '+233245551234' })
+    expect((await buyerTexts(sent)).at(-1)).toContain("I couldn't read Esi's phone number")
+  })
+
+  it('says so when the new receiver number is the buyer’s own', async () => {
+    const { t, productId, answers, sent } = await world()
+    await paidOrder(t, productId)
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Constance', recipient_phone: CUSTOMER.slice(4) }))
+    await whatsappWebhook(t, 'Give it to Constance, her contact is my number')
+    await settle(t)
+    const replies = await buyerTexts(sent)
+    expect(replies).toContain("That's your own number, so the delivery code will come to you.")
+    expect(replies.at(-1)).toBe('Done. Order #1001 will now go to Constance at Madina.')
   })
 
   it('makes a new code when the receiver changes while out, even when the new one has no number', async () => {

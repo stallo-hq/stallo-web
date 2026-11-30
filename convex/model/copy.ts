@@ -121,6 +121,20 @@ export const copy = {
     return `Thank you. Order ${orderLabel(order)} is confirmed. ${cashLine(order)} ${business} will let you know when it's on the way.`
   },
 
+  /** Read a new receiver number back before a paid order is changed. */
+  confirmNewReceiver(order: Pick<Doc<'orders'>, 'number' | '_id'>, name: string | null, phone: string, address: string | null) {
+    const who = name ? `${name} on ${formatGhanaPhone(phone)}` : formatGhanaPhone(phone)
+    return `Send order ${orderLabel(order)} to ${who}${address ? ` at ${address}` : ''}? Reply yes to confirm, or send the right number.`
+  },
+
+  pendingChangeDropped(order: Pick<Doc<'orders'>, 'number' | '_id'>) {
+    return `Okay, I haven't changed order ${orderLabel(order)}.`
+  },
+
+  receiverIsBuyer() {
+    return `That's your own number, so the delivery code will come to you.`
+  },
+
   recipientPhoneUnreadable(name: string | null) {
     return `I couldn't read ${name ? `${name}'s` : 'the receiver’s'} phone number. Please send it like 024 123 4567.`
   },
