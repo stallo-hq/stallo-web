@@ -622,3 +622,53 @@ describe('link resilience', () => {
     expect(calls.some((c) => c.url.includes('/message/sendText/'))).toBe(true)
   })
 })
+
+describe('hidden @lid chats', () => {
+  it('replies in the chat the customer wrote from, not to the plain number', async () => {
+    const t = setup()
+    const calls = fakes()
+    await linkedSeller(t)
+    await webhook(t, {
+      event: 'messages.upsert',
+      instance: INSTANCE,
+      data: {
+        key: { remoteJid: '211922393763956@lid', remoteJidAlt: `${CUSTOMER_WA}@s.whatsapp.net`, addressingMode: 'lid', fromMe: false, id: 'LID1' },
+        pushName: 'Kwesi',
+        messageType: 'conversation',
+        message: { conversation: 'Hello' },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+      },
+    })
+    await settle(t)
+    const inbound = await t.run(async (ctx) => (await ctx.db.query('inboundMessages').first())!)
+    expect(inbound.from).toBe(CUSTOMER)
+    const sends = calls.filter((c) => c.url.includes('/message/sendText/'))
+    expect(sends).toHaveLength(1)
+    expect((sends[0].body as { number: string }).number).toBe('211922393763956@lid')
+    const read = calls.find((c) => c.url.includes('/chat/markMessageAsRead/'))
+    expect(JSON.stringify(read?.body)).toContain('211922393763956@lid')
+  })
+
+  it('still sends to the number when there is no chat id', async () => {
+    const t = setup()
+    const calls = fakes()
+    const { sellerId } = await linkedSeller(t)
+    await t.run((ctx) =>
+      ctx.db.insert('inboundMessages', {
+        whatsappMessageId: 'OLD1',
+        sellerId,
+        instance: INSTANCE,
+        from: CUSTOMER,
+        raw: { id: 'OLD1', from: CUSTOMER_WA, type: 'text', text: { body: 'Hi' } },
+        status: 'done',
+        attempts: 1,
+        receivedAt: Date.now(),
+      }),
+    )
+    const id = await queue(t, sellerId, 'Hello')
+    await t.action(internal.outbound.send, { id })
+    await settle(t)
+    const send = calls.find((c) => c.url.includes('/message/sendText/'))
+    expect((send!.body as { number: string }).number).toBe(CUSTOMER_WA)
+  })
+})

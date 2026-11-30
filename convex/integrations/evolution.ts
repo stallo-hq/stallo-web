@@ -135,12 +135,13 @@ function waNumber(e164: string): string {
 }
 
 /**
- * Sends a text. With `typingMs`, Evolution shows "typing…" for that long first
+ * Sends a text to a chat id or an E.164 number. With `typingMs`, Evolution shows "typing…" for that long first
  * (it holds the request open meanwhile). Returns WhatsApp's message id.
  */
 export async function sendText(instance: string, to: string, text: string, typingMs = 0): Promise<string> {
   const result = await call<{ key?: { id?: string } }>('POST', `/message/sendText/${enc(instance)}`, {
-    number: waNumber(to),
+    // A chat id ("…@lid", "…@s.whatsapp.net") as is; an E.164 number as digits.
+    number: to.includes('@') ? to : waNumber(to),
     text: text.slice(0, 4096),
     linkPreview: true,
     ...(typingMs > 0 ? { delay: Math.round(typingMs) } : {}),
@@ -217,7 +218,8 @@ export async function verifyWebhookAuth(header: string | null, nowSeconds = Math
 
 /**
  * A WhatsApp message in the shape Stallo stores (`inboundMessages.raw`).
- * `from` is digits only; `jid` is WhatsApp's chat id, needed for read receipts and media.
+ * `from` is digits only; `jid` is WhatsApp's chat id (a phone id or a hidden "@lid" id),
+ * used for replies, read receipts and media.
  */
 export type InboundWhatsAppMessage = {
   id: string
@@ -262,8 +264,10 @@ export function phoneFromJid(jid: string | undefined): string | null {
 
 function normalise(data: Record<string, unknown>): { message: InboundWhatsAppMessage; fromMe: boolean; profileName?: string } | null {
   const key = (data.key ?? {}) as { id?: string; remoteJid?: string; remoteJidAlt?: string; fromMe?: boolean }
-  const jid = key.remoteJid?.endsWith('@lid') && key.remoteJidAlt ? key.remoteJidAlt : key.remoteJid
-  const from = phoneFromJid(jid)
+  // WhatsApp is moving chats to hidden "@lid" ids. The phone number comes from remoteJidAlt,
+  // but replies, read receipts and media must use the chat id the customer wrote from.
+  const jid = key.remoteJid
+  const from = phoneFromJid(jid?.endsWith('@lid') && key.remoteJidAlt ? key.remoteJidAlt : jid)
   const messageType = typeof data.messageType === 'string' ? data.messageType : ''
   if (!key.id || !jid || !from || !messageType || IGNORED_TYPES.has(messageType)) return null
   const m = (data.message ?? {}) as Record<string, Record<string, unknown> | string | undefined>
