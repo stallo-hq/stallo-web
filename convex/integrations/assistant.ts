@@ -10,6 +10,7 @@
  *   LLM_MODEL                  default claude-haiku-5-5 (try claude-sonnet-5-5 if accuracy is poor)
  *   LLM_CONFIDENCE_THRESHOLD   default 0.75
  */
+import { nameCase } from '../lib/names'
 import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod/v4'
@@ -167,12 +168,13 @@ export function sanitize(raw: Extraction, productIds: ReadonlySet<string>): Extr
             }, {}),
         ).filter((i) => i.quantity > 0)
   const clean = (s: string | null, max: number) => (s && s.trim() ? s.trim().slice(0, max) : null)
+  const nameOrNull = (s: string | null) => (s ? nameCase(s) : null)
   return {
     intent: raw.intent,
     items,
     address: clean(raw.address, 300),
-    customer_name: clean(raw.customer_name, 80),
-    recipient_name: clean(raw.recipient_name, 80),
+    customer_name: nameOrNull(clean(raw.customer_name, 80)),
+    recipient_name: nameOrNull(clean(raw.recipient_name, 80)),
     recipient_phone: clean(raw.recipient_phone, 30),
     outside_delivery_area: typeof raw.outside_delivery_area === 'boolean' ? raw.outside_delivery_area : null,
     pay_with: raw.pay_with === 'cash' || raw.pay_with === 'online' ? raw.pay_with : null,
