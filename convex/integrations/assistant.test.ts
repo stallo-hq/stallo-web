@@ -80,6 +80,10 @@ describe('sanitize (the model never decides beyond what the seller sells)', () =
     expect(sanitize(answer({ items: [] }), ids).items).toEqual([])
   })
 
+  it('turns exclamation marks in replies into full stops', () => {
+    expect(sanitize(answer({ intent: 'greeting', reply: 'Hello!! How can I help you today!' }), ids).reply).toBe('Hello. How can I help you today.')
+  })
+
   it('clamps confidence and trims text', () => {
     const out = sanitize(answer({ confidence: 7, address: '  Madina  ', reply: '   ' }), ids)
     expect(out.confidence).toBe(1)

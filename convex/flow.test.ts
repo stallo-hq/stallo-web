@@ -816,6 +816,17 @@ describe('ordering for someone else', () => {
     expect((await sent()).at(-1)?.text).toBe('Done. Order #1001 will now go to Kejetia.')
   })
 
+  it('still shows the menu for a hello while an older order is open', async () => {
+    const { t, productId, answers, sent } = await world()
+    await paidOrder(t, productId)
+    answers.push(answer({ intent: 'greeting', reply: 'Hello! How can I help you today?' }))
+    await whatsappWebhook(t, 'Hello')
+    await settle(t)
+    const last = (await sent()).at(-1)?.text ?? ''
+    expect(last).toContain('What would you like to order?')
+    expect(last).not.toContain('!')
+  })
+
   it('answers thanks after paying without starting a new order', async () => {
     const { t, productId, answers, sent } = await world()
     await paidOrder(t, productId)

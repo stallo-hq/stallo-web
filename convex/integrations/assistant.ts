@@ -177,7 +177,8 @@ export function sanitize(raw: Extraction, productIds: ReadonlySet<string>): Extr
     outside_delivery_area: typeof raw.outside_delivery_area === 'boolean' ? raw.outside_delivery_area : null,
     pay_with: raw.pay_with === 'cash' || raw.pay_with === 'online' ? raw.pay_with : null,
     unmatched: raw.unmatched.map((u) => u.trim()).filter(Boolean).slice(0, 10),
-    reply: clean(raw.reply, 600),
+    // House style: no exclamation marks in anything Stallo says.
+    reply: clean(raw.reply?.replace(/!+/g, '.').replace(/\.{2,}/g, '.') ?? null, 600),
     needs_business: raw.needs_business === true,
     paid_order_request: (['where', 'change_delivery', 'cancel', 'other'] as const).find((r) => r === raw.paid_order_request) ?? null,
     confidence: Math.min(1, Math.max(0, Number.isFinite(raw.confidence) ? raw.confidence : 0)),
