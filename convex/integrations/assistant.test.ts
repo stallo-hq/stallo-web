@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { claudeAnswer, mockFetch } from '../../test/convexTest'
-import { buildUserMessage, extract, sanitize, SYSTEM_PROMPT, type AssistantInput, type Extraction } from './assistant'
+import { buildUserMessage, extract, groqModels, sanitize, SYSTEM_PROMPT, type AssistantInput, type Extraction } from './assistant'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -161,5 +161,57 @@ describe('orders already paid', () => {
     const ids = new Set(['p_jollof'])
     expect(sanitize(answer({ intent: 'other', paid_order_request: 'change_delivery' }), ids).paid_order_request).toBe('change_delivery')
     expect(sanitize(answer({ intent: 'other', paid_order_request: 'refund' as never }), ids).paid_order_request).toBeNull()
+  })
+})
+
+describe('Groq, with a fallback model when one is busy', () => {
+  const GROQ = 'api.groq.com/openai/v1/chat/completions'
+  const reply = (value: unknown) => ({ choices: [{ message: { content: JSON.stringify(value) } }] })
+  const limited = () => new Response(JSON.stringify({ error: { message: 'Rate limit reached for model' } }), { status: 429 })
+
+  function useGroq(env: Record<string, string> = {}) {
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    vi.stubEnv('GROQ_API_KEY', 'gsk_test')
+    vi.stubEnv('GROQ_MODEL', '')
+    for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v)
+  }
+  const modelOf = (c: { body: unknown }) => (c.body as { model: string }).model
+
+  it('tries the main model, then the others in order', () => {
+    expect(groqModels({})).toEqual(['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'])
+    expect(groqModels({ GROQ_MODEL: 'qwen/qwen3.8-27b' })).toEqual(['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'])
+    expect(groqModels({ GROQ_FALLBACK_MODELS: 'a, b' })).toEqual(['openai/gpt-oss-120b', 'a', 'b'])
+    expect(groqModels({ GROQ_FALLBACK_MODELS: 'none' })).toEqual(['openai/gpt-oss-120b'])
+  })
+
+  it('answers with the next model when the first is rate-limited', async () => {
+    useGroq()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const calls = mockFetch({ [GROQ]: (_u, init) => (JSON.parse(String(init?.body)).model === 'openai/gpt-oss-120b' ? limited() : reply(answer({ intent: 'greeting' }))) })
+    const out = await extract({ ...input, message: 'Hello' })
+    expect(out.intent).toBe('greeting')
+    expect(calls.map(modelOf)).toEqual(['openai/gpt-oss-120b', 'qwen/qwen3.8-27b'])
+  })
+
+  it('moves on when a model returns something that is not the expected answer', async () => {
+    useGroq()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const calls = mockFetch({
+      [GROQ]: (_u, init) =>
+        JSON.parse(String(init?.body)).model === 'openai/gpt-oss-20b' ? reply(answer({ intent: 'confirm' })) : { choices: [{ message: { content: 'Sure! Here you go' } }] },
+    })
+    expect((await extract({ ...input, message: 'Yes' })).intent).toBe('confirm')
+    expect(calls).toHaveLength(3)
+  })
+
+  it('stops at once when the key is refused, and says so when every model is busy', async () => {
+    useGroq()
+    let calls = mockFetch({ [GROQ]: () => new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), { status: 401 }) })
+    await expect(extract(input)).rejects.toThrow(/Invalid API Key/)
+    expect(calls).toHaveLength(1)
+
+    calls = mockFetch({ [GROQ]: limited })
+    await expect(extract(input)).rejects.toThrow(/no model could answer.*Rate limit/)
+    expect(calls).toHaveLength(3)
   })
 })

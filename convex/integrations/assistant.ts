@@ -6,6 +6,7 @@
  * Env (Convex):
  *   ANTHROPIC_API_KEY          Claude (preferred when set)
  *   GROQ_API_KEY, GROQ_MODEL   Groq fallback (default openai/gpt-oss-120b)
+ *   GROQ_FALLBACK_MODELS       Groq models to try when GROQ_MODEL is busy (comma-separated, "none" for none)
  *   LLM_MODEL                  default claude-haiku-5-5 (try claude-sonnet-5-5 if accuracy is poor)
  *   LLM_CONFIDENCE_THRESHOLD   default 0.75
  */
@@ -216,8 +217,42 @@ export async function extract(input: AssistantInput): Promise<Extraction> {
 }
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
+const GROQ_MODEL = 'openai/gpt-oss-120b'
+// Each Groq model has its own rate limits, so when one is busy the next can still answer.
+const GROQ_FALLBACK_MODELS = ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b']
+
+/** The Groq models to try, in order: GROQ_MODEL, then GROQ_FALLBACK_MODELS (comma-separated; "none" for no fallback). */
+export function groqModels(env: Record<string, string | undefined> = process.env): string[] {
+  const first = env.GROQ_MODEL?.trim() || GROQ_MODEL
+  const rest =
+    env.GROQ_FALLBACK_MODELS === undefined
+      ? GROQ_FALLBACK_MODELS
+      : env.GROQ_FALLBACK_MODELS.trim() === 'none'
+        ? []
+        : env.GROQ_FALLBACK_MODELS.split(',').map((m) => m.trim()).filter(Boolean)
+  return [...new Set([first, ...rest])]
+}
+
+/** A wrong or missing key won't work with any model, so don't try the others. */
+class GroqKeyError extends AssistantError {}
 
 async function extractWithGroq(input: AssistantInput, apiKey: string): Promise<Extraction> {
+  const models = groqModels()
+  const failures: string[] = []
+  for (const model of models) {
+    try {
+      const result = await askGroq(input, apiKey, model)
+      if (failures.length > 0) console.warn(`Groq: answered by ${model} after ${failures.join('; ')}`)
+      return result
+    } catch (error) {
+      if (error instanceof GroqKeyError) throw error
+      failures.push(`${model}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  throw new AssistantError(`Groq: no model could answer (${failures.join('; ')})`.slice(0, 500))
+}
+
+async function askGroq(input: AssistantInput, apiKey: string, model: string): Promise<Extraction> {
   const schema = JSON.stringify(z.toJSONSchema(Extraction))
   let response: Response
   try {
@@ -225,7 +260,7 @@ async function extractWithGroq(input: AssistantInput, apiKey: string): Promise<E
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+        model,
         temperature: 0,
         response_format: { type: 'json_object' },
         messages: [
@@ -235,20 +270,21 @@ async function extractWithGroq(input: AssistantInput, apiKey: string): Promise<E
       }),
     })
   } catch {
-    throw new AssistantError('Could not reach Groq')
+    throw new AssistantError('could not reach Groq')
   }
   const body = (await response.json().catch(() => ({}))) as {
     choices?: { message?: { content?: string } }[]
     error?: { message?: string }
   }
-  if (!response.ok) throw new AssistantError(`Groq: ${body.error?.message ?? `HTTP ${response.status}`}`)
+  if (response.status === 401 || response.status === 403) throw new GroqKeyError(`Groq: ${body.error?.message ?? 'the API key was refused'}`)
+  if (!response.ok) throw new AssistantError(body.error?.message?.slice(0, 200) ?? `HTTP ${response.status}`)
   let parsed: unknown
   try {
     parsed = JSON.parse(body.choices?.[0]?.message?.content ?? '')
   } catch {
-    throw new AssistantError('Groq did not return JSON')
+    throw new AssistantError('did not return JSON')
   }
   const result = Extraction.safeParse(parsed)
-  if (!result.success) throw new AssistantError('Groq answer did not match the expected structure')
+  if (!result.success) throw new AssistantError('answer did not match the expected structure')
   return sanitize(result.data, new Set(input.products.map((p) => p.id)))
 }
