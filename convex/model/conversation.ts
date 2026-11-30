@@ -78,6 +78,9 @@ export async function findOrCreateConversation(
  */
 export const SELLER_QUIET_MS = 3 * 60 * 60 * 1000
 
+/** Thanks in English, Twi and Pidgin ("medaase", "tanks"). */
+const THANKS = /\b(thank|thanks|thx|tnx|tanks|tank you|medaase|medase|appreciate)/i
+
 /** How long a read-back receiver number waits for the buyer's yes. */
 const PENDING_CHANGE_MS = 30 * 60 * 1000
 
@@ -403,9 +406,9 @@ async function handleText(
         state.replies.push(extraction.reply ?? copy.askWhatToOrder(available))
         return
       }
-      // "Thank you" after paying is not the start of a new order.
-      const paid = await inProgressOrder(ctx, seller._id, customer._id)
-      state.replies.push(paid ? (extraction.reply ?? copy.paidOrderThanks(paid)) : copy.welcome(seller.businessName, available))
+      // "Thank you" after paying is not the start of a new order; "Hello" still gets the menu.
+      const paid = THANKS.test(input.text) ? await inProgressOrder(ctx, seller._id, customer._id) : null
+      state.replies.push(paid ? copy.paidOrderThanks(paid) : copy.welcome(seller.businessName, available))
       return
     }
     case 'question':
