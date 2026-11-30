@@ -21,6 +21,7 @@ function answer(partial: Partial<Extraction>): Extraction {
     pay_with: null,
     unmatched: [],
     needs_business: null,
+    about_paid_order: null,
     reply: null,
     confidence: 0.95,
     ...partial,
@@ -38,6 +39,7 @@ const input: AssistantInput = {
   address: null,
   recipient: null,
   deliveryAreas: null,
+  paidOrder: null,
   awaitingConfirmation: false,
   history: [],
   message: 'Pls I want 2 jollof and 1 sobolo, deliver to Madina zongo junction',
@@ -145,5 +147,19 @@ describe('extract', () => {
     const calls = mockFetch({ 'api.anthropic.com/v1/messages': () => claudeAnswer(answer({ intent: 'greeting' })) })
     await extract({ ...input, message: 'Hello' })
     expect((calls[0].body as { model: string }).model).toBe('claude-sonnet-5-5')
+  })
+})
+
+describe('orders already paid', () => {
+  it('tells the model about the paid order and that only the business can change it', () => {
+    const message = buildUserMessage({ ...input, paidOrder: '#1003: 1 × Jollof with chicken, out for delivery', message: 'Okay but I want it delivered to someone else' })
+    expect(message).toContain('Order already paid (only the business can change it): #1003: 1 × Jollof with chicken, out for delivery')
+    expect(SYSTEM_PROMPT).toContain('Me nneɛma no aduru he?')
+  })
+
+  it('only treats about_paid_order as set when the model says true', () => {
+    const ids = new Set(['p_jollof'])
+    expect(sanitize(answer({ intent: 'other', about_paid_order: true }), ids).about_paid_order).toBe(true)
+    expect(sanitize(answer({ intent: 'other', about_paid_order: null }), ids).about_paid_order).toBe(false)
   })
 })

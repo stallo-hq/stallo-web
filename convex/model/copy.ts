@@ -161,6 +161,11 @@ export const copy = {
     return `Okay, I've cancelled that order. Message us any time to order again.`
   },
 
+  /** A message about an order that is already paid: only the seller can act on it. */
+  aboutPaidOrder(order: Pick<Doc<'orders'>, 'number' | '_id'>, business: string) {
+    return `Thanks. I've passed your message about order ${orderLabel(order)} to ${business}. They will reply to you shortly.`
+  },
+
   nothingToCancel() {
     return `No problem. Message us any time you'd like to order.`
   },
