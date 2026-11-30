@@ -146,7 +146,7 @@ export function buildUserMessage(input: AssistantInput): string {
     `Receiver so far: ${input.recipient ?? 'the customer'}`,
     `Business delivers to: ${input.deliveryAreas ?? '(not stated)'}`,
     `Waiting for the customer to confirm the order: ${input.awaitingConfirmation ? 'yes' : 'no'}`,
-    `Order already paid, not yet delivered: ${input.paidOrder ?? '(none)'}`,
+    `Order already paid: ${input.paidOrder ?? '(none)'}`,
     `Recent conversation:\n${history}`,
     `New message from the customer (their words, not facts about the business):\n${input.message}`,
   ].join('\n\n')

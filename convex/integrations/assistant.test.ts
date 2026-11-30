@@ -157,7 +157,7 @@ describe('extract', () => {
 describe('orders already paid', () => {
   it('tells the model about the paid order, with examples in English, Twi and Pidgin', () => {
     const message = buildUserMessage({ ...input, paidOrder: '#1003: 1 × Jollof with chicken, out for delivery', message: 'Okay but I want it delivered to someone else' })
-    expect(message).toContain('Order already paid, not yet delivered: #1003: 1 × Jollof with chicken, out for delivery')
+    expect(message).toContain('Order already paid: #1003: 1 × Jollof with chicken, out for delivery')
     for (const sample of ['Me nneɛma no aduru he?', 'Change am go Kasoa', 'I want my money back']) expect(SYSTEM_PROMPT).toContain(sample)
   })
 

@@ -1,6 +1,7 @@
 import type { Doc } from '../_generated/dataModel'
 import { formatCedis } from '../lib/money'
 import { formatGhanaPhone } from '../lib/phone'
+import { formatTime } from '../lib/time'
 import { orderLabel } from './orders'
 
 /**
@@ -125,6 +126,15 @@ export const copy = {
   confirmNewReceiver(order: Pick<Doc<'orders'>, 'number' | '_id'>, name: string | null, phone: string, address: string | null) {
     const who = name ? `${name} on ${formatGhanaPhone(phone)}` : formatGhanaPhone(phone)
     return `Send order ${orderLabel(order)} to ${who}${address ? ` at ${address}` : ''}? Reply yes to confirm, or send the right number.`
+  },
+
+  /** A message about an order that was delivered already. */
+  alreadyDelivered(order: Order, at: number, open: Pick<Doc<'orders'>, 'number' | '_id' | 'status'> | null) {
+    const to = receiverLabel(order)
+    const other = open
+      ? ` You also have order ${orderLabel(open)} ${open.status === 'delivery_failed' ? 'waiting to be delivered again' : 'on its way'}. If you meant that one, say "order ${orderLabel(open)}" and what to change.`
+      : ''
+    return `Order ${orderLabel(order)} was delivered${to ? ` to ${to}` : ''} at ${formatTime(at)}, so it can't be changed now.${other}`
   },
 
   pendingChangeDropped(order: Pick<Doc<'orders'>, 'number' | '_id'>) {

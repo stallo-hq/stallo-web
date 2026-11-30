@@ -1,6 +1,7 @@
 import { ConvexError } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
+import { formatTime } from '../lib/time'
 
 export type OrderStatus = Doc<'orders'>['status']
 export type PaymentStatus = Doc<'orders'>['paymentStatus']
@@ -122,6 +123,31 @@ export async function inProgressOrder(ctx: QueryCtx, sellerId: Id<'sellers'>, cu
   return latest
 }
 
+/** How long a delivered order still counts as "the order" a customer writes about. */
+const JUST_DELIVERED_MS = 24 * 60 * 60 * 1000
+
+/** When the order was delivered, from its timeline. */
+export function deliveredAt(order: Doc<'orders'>): number | null {
+  return order.timeline.findLast((e) => e.status === 'delivered')?.at ?? null
+}
+
+/**
+ * The order a customer is most likely writing about after paying: their latest
+ * order that is paid and not yet delivered, unless a newer one was delivered in
+ * the last day (then that one, and `open` is any older order still on its way).
+ */
+export async function latestPaidOrder(ctx: QueryCtx, sellerId: Id<'sellers'>, customerId: Id<'customers'>, now = Date.now()) {
+  const open = await inProgressOrder(ctx, sellerId, customerId, now)
+  const delivered = await ctx.db
+    .query('orders')
+    .withIndex('by_seller_and_status', (q) => q.eq('sellerId', sellerId).eq('status', 'delivered'))
+    .order('desc')
+    .take(100)
+  const mine = delivered.find((o) => o.customerId === customerId && now - (deliveredAt(o) ?? 0) < JUST_DELIVERED_MS)
+  const justDelivered = mine && (!open || mine._creationTime > open._creationTime) ? mine : null
+  return { open, justDelivered }
+}
+
 const IN_PROGRESS_WORDS: Record<(typeof IN_PROGRESS)[number], string> = {
   paid: 'paid, being prepared',
   dispatched: 'out for delivery',
@@ -131,6 +157,7 @@ const IN_PROGRESS_WORDS: Record<(typeof IN_PROGRESS)[number], string> = {
 /** "#1003: 1 × Iphone, out for delivery", for the assistant. */
 export function describeInProgress(order: Doc<'orders'>): string {
   const items = order.items.map((i) => `${i.qty} × ${i.name}`).join(', ')
-  const words = IN_PROGRESS_WORDS[order.status as (typeof IN_PROGRESS)[number]] ?? order.status
+  const at = order.status === 'delivered' ? deliveredAt(order) : null
+  const words = at !== null ? `already delivered at ${formatTime(at)}, can no longer be changed` : (IN_PROGRESS_WORDS[order.status as (typeof IN_PROGRESS)[number]] ?? order.status)
   return `${orderLabel(order)}: ${items}, ${words}`
 }

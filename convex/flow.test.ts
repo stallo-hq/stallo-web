@@ -425,7 +425,7 @@ describe('messages about a paid order', () => {
     await whatsappWebhook(t, 'Me nneɛma no aduru he?')
     await settle(t)
     const prompt = JSON.stringify(calls.filter((c) => c.url.includes('anthropic')).map((c) => c.body))
-    expect(prompt).toContain('Order already paid, not yet delivered: #1001: 2 × Jollof with chicken, paid, being prepared')
+    expect(prompt).toContain('Order already paid: #1001: 2 × Jollof with chicken, paid, being prepared')
     expect((await customerReplies(sent)).at(-1)).toContain('Order #1001 is paid and Ama’s Kitchen is getting it ready')
     expect(await attention(t)).toHaveLength(0)
   })
@@ -814,6 +814,35 @@ describe('ordering for someone else', () => {
     await whatsappWebhook(t, 'Change am go Kejetia instead')
     await settle(t)
     expect((await sent()).at(-1)?.text).toBe('Done. Order #1001 will now go to Kejetia.')
+  })
+
+  it('says an order was delivered already, instead of changing an older one', async () => {
+    const { t, productId, answers, sent } = await world()
+    // #1001 failed delivery earlier; #1002 went to Maametee and was delivered at 10:51.
+    const older = await paidOrder(t, productId)
+    const deliveredAt = Date.UTC(2026, 10, 30, 10, 51)
+    vi.setSystemTime(deliveredAt + 60_000)
+    const newer = await t.run(async (ctx) => {
+      await ctx.db.patch(older, { status: 'delivery_failed' })
+      const o = (await ctx.db.get(older))!
+      const { _id, _creationTime, ...rest } = o
+      return ctx.db.insert('orders', { ...rest, number: 1002, status: 'delivered', recipientName: 'Maametee', recipientPhone: '+233509658058', timeline: [{ status: 'delivered', at: deliveredAt }] })
+    })
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi' }))
+    await whatsappWebhook(t, 'Give it to Esi instead')
+    await settle(t)
+    expect((await buyerTexts(sent)).at(-1)).toBe(
+      "Order #1002 was delivered to Maametee (050 965 8058) at 10:51, so it can't be changed now. You also have order #1001 waiting to be delivered again. If you meant that one, say \"order #1001\" and what to change.",
+    )
+    expect((await t.run((ctx) => ctx.db.get(older)))?.recipientName).toBeUndefined()
+    expect((await t.run((ctx) => ctx.db.get(newer)))?.recipientName).toBe('Maametee')
+
+    // Naming the older order, as the reply suggests, changes that one.
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Esi' }))
+    await whatsappWebhook(t, 'Order #1001, give it to Esi')
+    await settle(t)
+    expect((await t.run((ctx) => ctx.db.get(older)))?.recipientName).toBe('Esi')
+    vi.useRealTimers()
   })
 
   it('still shows the menu for a hello while an older order is open', async () => {
