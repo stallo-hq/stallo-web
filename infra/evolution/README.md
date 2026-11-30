@@ -17,6 +17,8 @@ seller's phone ──linked device── Evolution API (this folder) ──webho
 
 **Production now:** an AWS EC2 server (2 GB) + Neon database, step by step in [AWS.md](AWS.md). Render's free plan (512 MB) crashed when a phone was linked.
 
+**Patched image (`patched/`):** Evolution 2.3.8 with a one-line Baileys fix for iPhones showing "Waiting for this message" in `@lid` chats. Test it on its own service first: [patched/README.md](patched/README.md).
+
 **Free alternative, nothing on your laptop:** Oracle Cloud Always Free server + Neon database, step by step in [ORACLE.md](ORACLE.md). Both use `docker-compose.neon.yml` and `setup-server.sh`.
 
 There is no completely free managed host that fits: Render's and Vercel's free tiers sleep or have no disk. Options that cost nothing:
