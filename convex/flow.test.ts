@@ -647,7 +647,7 @@ describe('ordering for someone else', () => {
     await ama.action(api.deliveries.dispatch, { orderId: o._id, riderName: 'Yaw', riderPhone: '027 123 4567' })
     await settle(t)
     const buyerText = (await sent()).find((m) => m.recipient === CUSTOMER && m.text?.includes('delivery code'))!.text!
-    const pin = /delivery code is (\d{4})/.exec(buyerText)![1]
+    const pin = /the code is (\d{4})/.exec(buyerText)![1]
     const sms = calls.filter((c) => c.url.includes('sms.sasusync.com/api/v1/send') && JSON.stringify(c.body).includes('233245551234'))
     expect(sms).toHaveLength(1)
     expect(sms[0].body).toMatchObject({ sender: 'Stallo', recipients: ['233245551234'] })
@@ -710,6 +710,46 @@ describe('ordering for someone else', () => {
     const messages = await sent()
     expect(messages.find((m) => m.recipient === '+233245551234')?.text).toContain('is no longer coming to you')
     expect(messages.find((m) => m.recipient === '+233201234567')?.text).toContain('Hello Esi.')
+  })
+
+  it('makes a new code when the receiver changes while out, even when the new one has no number', async () => {
+    const { t, ama, productId, answers, sent } = await world()
+    const orderId = await paidOrder(t, productId, { recipientName: 'Adwoa', recipientPhone: '+233245551234' })
+    await ama.action(api.deliveries.dispatch, { orderId, riderName: 'Yaw', riderPhone: '0271234567' })
+    await settle(t)
+    const codeOf = (text: string) => /(?:code is|delivery code is) (\d{4})/.exec(text)?.[1]
+    const oldCode = codeOf((await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text ?? '').find((m) => codeOf(m))!)
+
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', recipient_name: 'Constance', address: 'Dakens Hostel' }))
+    await whatsappWebhook(t, 'Change it to Constance at Dakens Hostel')
+    await settle(t)
+    const toBuyer = (await sent()).filter((m) => m.recipient === CUSTOMER).map((m) => m.text ?? '')
+    expect(toBuyer).toContain('Done. Order #1001 will now go to Constance at Dakens Hostel. I have told the rider. Your new delivery code follows, and the old code no longer works.')
+    const latest = toBuyer.at(-1)!
+    expect(latest).toContain('on the way to Constance with Yaw')
+    expect(latest).toContain('Share it with Constance')
+    const newCode = codeOf(latest)
+    expect(newCode).toBeDefined()
+    expect(newCode).not.toBe(oldCode)
+    expect((await sent()).find((m) => m.recipient === '+233245551234' && m.text?.includes('no longer coming'))).toBeDefined()
+  })
+
+  it('says where an order now goes when only the address changes', async () => {
+    const { t, productId, answers, sent } = await world()
+    await paidOrder(t, productId)
+    answers.push(answer({ intent: 'other', paid_order_request: 'change_delivery', address: 'Kejetia' }))
+    await whatsappWebhook(t, 'Change am go Kejetia instead')
+    await settle(t)
+    expect((await sent()).at(-1)?.text).toBe('Done. Order #1001 will now go to Kejetia.')
+  })
+
+  it('answers thanks after paying without starting a new order', async () => {
+    const { t, productId, answers, sent } = await world()
+    await paidOrder(t, productId)
+    answers.push(answer({ intent: 'greeting' }))
+    await whatsappWebhook(t, 'Thank you')
+    await settle(t)
+    expect((await sent()).at(-1)?.text).toBe('You’re welcome. We’ll keep you posted on order #1001.'.replace(/’/g, "'"))
   })
 
   it('tells the receiver when delivery fails or the seller cancels', async () => {

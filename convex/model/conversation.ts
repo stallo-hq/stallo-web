@@ -366,7 +366,13 @@ async function handleText(
 
   switch (extraction.intent) {
     case 'greeting': {
-      state.replies.push(state.order ? (extraction.reply ?? copy.askWhatToOrder(available)) : copy.welcome(seller.businessName, available))
+      if (state.order) {
+        state.replies.push(extraction.reply ?? copy.askWhatToOrder(available))
+        return
+      }
+      // "Thank you" after paying is not the start of a new order.
+      const paid = await inProgressOrder(ctx, seller._id, customer._id)
+      state.replies.push(paid ? (extraction.reply ?? copy.paidOrderThanks(paid)) : copy.welcome(seller.businessName, available))
       return
     }
     case 'question':
@@ -514,7 +520,10 @@ async function changePaidOrder(
   const updated = (await ctx.db.get(order._id))!
   const delivery = out && updated.deliveryId ? await ctx.db.get(updated.deliveryId) : null
   const withRider = delivery !== null && delivery.status === 'dispatched'
-  const newCode = withRider && newPhone && updated.recipientPhone !== undefined
+  // A different receiver while it's with the rider: always a new code, so the old one stops working.
+  // It goes to the new receiver by SMS when they have their own number, and to the buyer either way.
+  const receiverChanged = withRider && (newName || newPhone)
+  const newCode = !receiverChanged ? null : otherReceiver(updated, customer) ? 'receiver' : 'buyer'
 
   state.replies.push(...notes, copy.orderChanged(updated, { rider: withRider, newCode }))
   // The old receiver was told it was coming; the new one is told now (or gets the code below).
