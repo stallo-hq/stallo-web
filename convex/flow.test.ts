@@ -820,7 +820,10 @@ describe('ordering for someone else', () => {
     const { t, productId, answers, sent } = await world()
     // #1001 failed delivery earlier; #1002 went to Maametee and was delivered at 10:51.
     const older = await paidOrder(t, productId)
-    const deliveredAt = Date.UTC(2026, 10, 30, 10, 51)
+    // Setting up #1001 runs the scheduled jobs, which moves the fake clock on. Deliver #1002 at
+    // the next 10:51 (Accra time is UTC) after that, so the test doesn't depend on today's date.
+    const day = 24 * 60 * 60 * 1000
+    const deliveredAt = Math.ceil((Date.now() - (10 * 60 + 51) * 60_000) / day) * day + (10 * 60 + 51) * 60_000
     vi.setSystemTime(deliveredAt + 60_000)
     const newer = await t.run(async (ctx) => {
       await ctx.db.patch(older, { status: 'delivery_failed' })
