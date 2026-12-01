@@ -5,7 +5,8 @@
  *
  * Env (Convex):
  *   ANTHROPIC_API_KEY          Claude (preferred when set)
- *   GROQ_API_KEY, GROQ_MODEL   Groq fallback (default openai/gpt-oss-120b)
+ *   GROQ_API_KEY, GROQ_MODEL   Groq (default openai/gpt-oss-120b): used when there's no Claude key,
+ *                              and as the fallback when Claude fails (credits used up, outage)
  *   GROQ_FALLBACK_MODELS       Groq models to try when GROQ_MODEL is busy (comma-separated, "none" for none)
  *   LLM_MODEL                  default claude-haiku-5-5 (try claude-sonnet-5-5 if accuracy is poor)
  *   LLM_CONFIDENCE_THRESHOLD   default 0.75
@@ -196,14 +197,34 @@ export function assistantConfigured(): boolean {
 
 /**
  * Uses Claude when ANTHROPIC_API_KEY is set, otherwise Groq (GROQ_API_KEY,
- * model from GROQ_MODEL). Both return the same checked structure.
+ * model from GROQ_MODEL). If Claude fails (credits used up, a wrong key, an outage)
+ * and a Groq key is set, Groq answers instead. Both return the same checked structure.
  */
 export async function extract(input: AssistantInput): Promise<Extraction> {
   const apiKey = process.env.ANTHROPIC_API_KEY
+  const groqKey = process.env.GROQ_API_KEY
   if (!apiKey) {
-    if (process.env.GROQ_API_KEY) return extractWithGroq(input, process.env.GROQ_API_KEY)
+    if (groqKey) return extractWithGroq(input, groqKey)
     throw new AssistantError('ANTHROPIC_API_KEY (or GROQ_API_KEY) is not set')
   }
+  try {
+    return await extractWithClaude(input, apiKey)
+  } catch (error) {
+    // A refusal is about the message itself; another provider shouldn't be asked instead.
+    if (!groqKey || error instanceof RefusalError) throw error
+    console.warn(`Claude failed, using Groq: ${errorText(error)}`)
+    return extractWithGroq(input, groqKey)
+  }
+}
+
+/** Claude declined the message. */
+class RefusalError extends AssistantError {}
+
+export function errorText(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 300)
+}
+
+async function extractWithClaude(input: AssistantInput, apiKey: string): Promise<Extraction> {
   const client = new Anthropic({ apiKey, maxRetries: 2, timeout: 60_000 })
 
   const response = await client.messages.parse({
@@ -214,7 +235,7 @@ export async function extract(input: AssistantInput): Promise<Extraction> {
     messages: [{ role: 'user', content: buildUserMessage(input) }],
   })
 
-  if (response.stop_reason === 'refusal') throw new AssistantError('The assistant declined this message')
+  if (response.stop_reason === 'refusal') throw new RefusalError('The assistant declined this message')
   if (!response.parsed_output) throw new AssistantError(`No structured answer (stop reason ${response.stop_reason})`)
   return sanitize(response.parsed_output, new Set(input.products.map((p) => p.id)))
 }
