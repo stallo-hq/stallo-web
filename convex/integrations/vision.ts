@@ -1,7 +1,8 @@
 /**
  * Looks at pictures: describes a seller's product photo once, and matches a
  * customer's picture (e.g. a TikTok screenshot) against the seller's products.
- * Uses Claude when ANTHROPIC_API_KEY is set, otherwise Groq (GROQ_API_KEY).
+ * Uses Claude when ANTHROPIC_API_KEY is set, otherwise Groq (GROQ_API_KEY). If Claude fails
+ * and a Groq key is set, Groq answers instead.
  *
  * Env (Convex):
  *   GROQ_VISION_MODEL   default qwen/qwen3.8-27b
@@ -9,7 +10,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod/v4'
-import { model as claudeModel } from './assistant'
+import { model as claudeModel, errorText } from './assistant'
 
 export class VisionError extends Error {}
 
@@ -73,28 +74,42 @@ async function ask(picture: Picture, system: string, text: string, json: boolean
   const data = base64(picture.bytes)
 
   const anthropicKey = process.env.ANTHROPIC_API_KEY
-  if (anthropicKey) {
-    const client = new Anthropic({ apiKey: anthropicKey, maxRetries: 2, timeout: 60_000 })
-    const response = await client.messages.create({
-      model: claudeModel(),
-      max_tokens: 1000,
-      system,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'base64', media_type: mimeType as 'image/jpeg', data } },
-            { type: 'text', text },
-          ],
-        },
-      ],
-    })
-    if (response.stop_reason === 'refusal') throw new VisionError('The assistant declined this picture')
-    return response.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('')
-  }
-
   const groqKey = process.env.GROQ_API_KEY
+  if (anthropicKey) {
+    try {
+      return await askClaude(anthropicKey, mimeType, data, system, text)
+    } catch (error) {
+      if (!groqKey || error instanceof PictureRefusal) throw error
+      console.warn(`Claude failed on a picture, using Groq: ${errorText(error)}`)
+    }
+  }
   if (!groqKey) throw new VisionError('ANTHROPIC_API_KEY or GROQ_API_KEY is not set')
+  return askGroq(groqKey, mimeType, data, system, text, json)
+}
+
+class PictureRefusal extends VisionError {}
+
+async function askClaude(anthropicKey: string, mimeType: string, data: string, system: string, text: string): Promise<string> {
+  const client = new Anthropic({ apiKey: anthropicKey, maxRetries: 2, timeout: 60_000 })
+  const response = await client.messages.create({
+    model: claudeModel(),
+    max_tokens: 1000,
+    system,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: mimeType as 'image/jpeg', data } },
+          { type: 'text', text },
+        ],
+      },
+    ],
+  })
+  if (response.stop_reason === 'refusal') throw new PictureRefusal('The assistant declined this picture')
+  return response.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('')
+}
+
+async function askGroq(groqKey: string, mimeType: string, data: string, system: string, text: string, json: boolean): Promise<string> {
   let response: Response
   try {
     response = await fetch('https://api.groq.com/openai/v1/chat/completions', {

@@ -227,3 +227,60 @@ describe('Groq, with a fallback model when one is busy', () => {
     expect(calls).toHaveLength(3)
   })
 })
+
+describe('Groq as the fallback when Claude fails', () => {
+  const CLAUDE = 'api.anthropic.com/v1/messages'
+  const GROQ = 'api.groq.com/openai/v1/chat/completions'
+  const noCredit = () =>
+    new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    })
+  const groqReply = (value: unknown) => ({ choices: [{ message: { content: JSON.stringify(value) } }] })
+
+  function useBoth() {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'test-key')
+    vi.stubEnv('GROQ_API_KEY', 'gsk_test')
+    vi.stubEnv('GROQ_MODEL', '')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  }
+
+  it('answers with Groq when Claude’s credits run out', async () => {
+    useBoth()
+    const calls = mockFetch({ [CLAUDE]: noCredit, [GROQ]: () => groqReply(answer({ intent: 'greeting' })) })
+    expect((await extract({ ...input, message: 'Hello' })).intent).toBe('greeting')
+    expect(calls.map((c) => new URL(c.url).host)).toEqual(['api.anthropic.com', 'api.groq.com'])
+  })
+
+  it('uses Claude alone while it works', async () => {
+    useBoth()
+    const calls = mockFetch({ [CLAUDE]: () => claudeAnswer(answer({ intent: 'greeting' })) })
+    expect((await extract({ ...input, message: 'Hello' })).intent).toBe('greeting')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('doesn’t send a message Claude declined to Groq', async () => {
+    useBoth()
+    const calls = mockFetch({
+      [CLAUDE]: () => ({
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-haiku-5-5',
+        content: [],
+        stop_reason: 'refusal',
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    })
+    await expect(extract(input)).rejects.toThrow(/declined/)
+    expect(calls.every((c) => c.url.includes('anthropic'))).toBe(true)
+  })
+
+  it('fails as before when there is no Groq key', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'test-key')
+    vi.stubEnv('GROQ_API_KEY', '')
+    mockFetch({ [CLAUDE]: noCredit })
+    await expect(extract(input)).rejects.toThrow(/credit balance/)
+  })
+})
