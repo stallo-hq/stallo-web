@@ -102,6 +102,23 @@ export async function verifyOtp(phone: string, code: string): Promise<OtpCheck> 
 }
 
 /**
+ * Keeps an SMS in the basic GSM alphabet. One character outside it (like "₵" or a
+ * curly apostrophe) switches the whole text to Unicode, which fits only 70
+ * characters per part instead of 160, so a short alert is billed as two SMS.
+ * WhatsApp and the dashboard keep "GH₵"; only SMS text is changed.
+ */
+export function smsText(message: string): string {
+  return message
+    .replace(/GH₵/g, 'GHS')
+    .replace(/₵/g, 'GHS ')
+    .replace(/[‘’‚′]/g, "'")
+    .replace(/[“”„″]/g, '"')
+    .replace(/[–—−]/g, '-')
+    .replace(/…/g, '...')
+    .replace(/[   ]/g, ' ')
+}
+
+/**
  * Sends a plain SMS (1 credit per part). Used for delivery codes to people who
  * didn't place the order and so may not be on WhatsApp with the seller.
  * In SMS_TEST_MODE nothing is sent.
@@ -109,7 +126,7 @@ export async function verifyOtp(phone: string, code: string): Promise<OtpCheck> 
 export async function sendSms(phone: string, message: string): Promise<void> {
   if (smsTestMode()) return
   const { apiKey, senderId } = config()
-  const { status, data } = await post('/api/v1/send', { sender: senderId, recipients: [toSasuSyncNumber(phone)], message }, apiKey)
+  const { status, data } = await post('/api/v1/send', { sender: senderId, recipients: [toSasuSyncNumber(phone)], message: smsText(message) }, apiKey)
   // A queued send is accepted: SasuSync delivers it shortly. Resending would send it twice.
   if (status >= 200 && status < 300 && data.success === true) return
   throw failure(status, data)
