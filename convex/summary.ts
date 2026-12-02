@@ -8,7 +8,8 @@ import { todayStats } from './model/stats'
 
 /**
  * Cron, every evening: an SMS summary of the day to each seller with WhatsApp
- * linked (ADR 0002: Stallo has no WhatsApp number of its own). Works through
+ * linked (ADR 0002: Stallo has no WhatsApp number of its own), skipped on a day
+ * with no orders, nothing to deliver and nothing needing attention. Works through
  * sellers in pages so it scales.
  */
 export const sendDaily = internalMutation({
@@ -19,6 +20,8 @@ export const sendDaily = internalMutation({
     for (const seller of page.page) {
       if (!seller.whatsappConnectedAt) continue
       const stats = await todayStats(ctx, seller)
+      // Nothing happened and nothing is waiting: no text (it costs money and teaches sellers to ignore Stallo).
+      if (stats.ordersToday === 0 && stats.toDeliver === 0 && stats.openAttention.length === 0) continue
       await textSeller(
         ctx,
         seller,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SmsError, sendOtp, verifyOtp } from './sasusync'
+import { SmsError, sendOtp, sendSms, smsText, verifyOtp } from './sasusync'
 
 /** Real-mode tests with SasuSync's HTTP API mocked, following https://sms.sasusync.com/docs/api. */
 
@@ -72,5 +72,29 @@ describe('verifyOtp', () => {
     vi.stubGlobal('fetch', fetch)
     await verifyOtp('+233241234567', '123456')
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ number: '233241234567', code: '123456' })
+  })
+})
+
+describe('smsText', () => {
+  const GSM7 = /^[A-Za-z0-9 \n\r@£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!"#¤%&'()*+,\-./:;<=>?¡ÄÖÑÜ§¿äöñüà^{}~|€\\\x5B\x5D]*$/
+
+  it('keeps a summary with an amount inside one 160-character SMS', () => {
+    const text = smsText('Stallo, Ama’s Kitchen today: 3 orders, GH₵ 1,250.50 paid, 2 to deliver, 0 need attention.')
+    expect(text).toBe("Stallo, Ama's Kitchen today: 3 orders, GHS 1,250.50 paid, 2 to deliver, 0 need attention.")
+    expect(text).toMatch(GSM7)
+  })
+
+  it('replaces dashes, quotes, ellipses and narrow spaces', () => {
+    expect(smsText('“Done” — wait… ok now')).toBe('"Done" - wait... ok now')
+  })
+})
+
+describe('sendSms', () => {
+  it('sends the GSM-safe text', async () => {
+    const fetch = respond(200, { success: true })
+    vi.stubGlobal('fetch', fetch)
+    await sendSms('+233241234567', 'Order #1041 is paid (GH₵ 65.00).')
+    const body = JSON.parse(fetch.mock.calls[0][1].body)
+    expect(body).toMatchObject({ sender: 'Stallo', recipients: ['233241234567'], message: 'Order #1041 is paid (GHS 65.00).' })
   })
 })
